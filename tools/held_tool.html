@@ -1,0 +1,517 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Held Pose Tool</title>
+<style>
+  :root { --bg: #15171a; --panel: #1e2125; --line: #31363c; --text: #e4e7ea; --dim: #9aa3ab; --accent: #e0a14a; --ok: #6cc07a; --bad: #e06c6c; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 13px/1.4 system-ui, sans-serif; }
+  #app { display: flex; height: 100%; }
+  #side { width: 360px; min-width: 300px; overflow-y: auto; background: var(--panel); border-right: 1px solid var(--line); padding: 12px; }
+  #view { flex: 1; position: relative; }
+  canvas { width: 100%; height: 100%; display: block; cursor: grab; }
+  h1 { font-size: 15px; margin: 0 0 8px; }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin: 16px 0 6px; }
+  label { display: block; color: var(--dim); margin: 6px 0 2px; }
+  select, button { background: #2a2e33; color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 5px 8px; font: inherit; }
+  button { cursor: pointer; } button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); color: #1b1b1b; border-color: var(--accent); font-weight: 600; }
+  .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .slider { display: grid; grid-template-columns: 54px 1fr 52px; gap: 6px; align-items: center; margin: 3px 0; }
+  .slider span { color: var(--dim); }
+  .slider input[type=number] { width: 52px; background: #2a2e33; color: var(--text); border: 1px solid var(--line); border-radius: 3px; padding: 2px; }
+  input[type=range] { width: 100%; accent-color: var(--accent); }
+  #bones { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; }
+  #bones button { text-align: left; padding: 4px 6px; font-size: 12px; }
+  #bones button.sel { border-color: var(--accent); color: var(--accent); }
+  #bones button.set::after { content: ' •'; color: var(--accent); }
+  #status { margin-top: 10px; min-height: 18px; color: var(--dim); }
+  #status.ok { color: var(--ok); } #status.bad { color: var(--bad); }
+  .hint { color: var(--dim); font-size: 12px; margin: 4px 0; }
+  #help { position: absolute; left: 10px; bottom: 8px; color: var(--dim); font-size: 12px; pointer-events: none; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="side">
+    <h1>Held pose</h1>
+    <div class="hint">Regina's pose while you hold her with god hands (Diorama view, grip), and your holding hand's
+      fingers. Save writes the pack's held.ini; the game picks it up within half a second.</div>
+    <label for="body">Regina pack</label>
+    <select id="body"></select>
+    <label for="hands">Hands pack (preview)</label>
+    <select id="hands"></select>
+
+    <h2>Grab</h2>
+    <select id="grab">
+      <option value="waist">Waist</option>
+      <option value="collar">Collar</option>
+      <option value="right_hand">Her right hand</option>
+      <option value="left_hand">Her left hand</option>
+    </select>
+    <div class="hint" id="grabHint"></div>
+
+    <h2>Bones</h2>
+    <div id="bones"></div>
+    <div class="hint" id="boneHint">Pick a bone, then turn it. x tips it forward / back, y twists it, z swings it to the side.</div>
+    <div id="boneSliders"></div>
+    <div class="row">
+      <button id="mirror" title="Copy this bone's turn to the same bone on the other side, mirrored">Mirror to other side</button>
+      <button id="resetBone">Reset bone</button>
+    </div>
+
+    <h2>Starting points</h2>
+    <div class="row">
+      <button data-preset="none">Game's pose</button>
+      <button data-preset="dangle">Dangle</button>
+      <button data-preset="curl">Curl up</button>
+      <button data-preset="reach">Reach up</button>
+    </div>
+
+    <h2>Blend</h2>
+    <div class="slider"><span>seconds</span><input type="range" id="blend" min="0" max="1.5" step="0.05"><input type="number" id="blendN" step="0.05"></div>
+
+    <h2>Rag doll stiffness</h2>
+    <div class="slider"><span>stiff</span><input type="range" id="stiff" min="0" max="1" step="0.01"><input type="number" id="stiffN" step="0.01"></div>
+    <div class="hint">In the game she hangs from the part you hold, a rag doll. 0: limbs fully limp; higher: they
+      keep more of this pose against gravity.</div>
+
+    <h2>Holding hand</h2>
+    <div class="row">
+      <button data-hand="pinch" title="Thumb and index together, the rest tucked">Pinch</button>
+      <button data-hand="wrap" title="All fingers round, not closed">Wrap</button>
+      <button data-hand="fist">Fist</button>
+    </div>
+    <div id="handSliders"></div>
+    <div class="hint">Unticked: that finger follows your controller as usual.</div>
+
+    <h2>Hand placement</h2>
+    <label class="row"><input type="checkbox" id="placed"> Use this placement in the game</label>
+    <div id="placeSliders"></div>
+    <div class="row"><button id="snap" title="Move the hand onto this grab's point on her">Hand to grab point</button></div>
+    <div class="hint">Where your hand holds her: the game sets her in your hand just like this. Unticked: the
+      grab point is pinned at your palm instead. Held in your left hand, everything is mirrored.</div>
+
+    <h2>File</h2>
+    <div class="row">
+      <button class="primary" id="save">Save</button>
+      <button id="reload">Reload</button>
+      <button id="undo">Undo</button>
+    </div>
+    <div id="status"></div>
+  </div>
+  <div id="view">
+    <canvas id="c"></canvas>
+    <div id="help">Drag: turn the view · Right-drag: move · Wheel: zoom · Click a joint dot to pick its bone</div>
+  </div>
+</div>
+<script>
+'use strict';
+// ---------- maths: row-major 3x3 as the mod's C++ (held_pose.cpp) ----------
+const D2R = Math.PI / 180;
+const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const mulMV = (m, v) => [m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
+  m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2], m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2]];
+const mulMM = (a, b) => [0, 1, 2].map(i => [0, 1, 2].map(j => a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j]));
+const I3 = () => [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+function rot(a, ang) {
+  const c = Math.cos(ang), s = Math.sin(ang), t = 1 - c;
+  return [[t * a[0] * a[0] + c, t * a[0] * a[1] - s * a[2], t * a[0] * a[2] + s * a[1]],
+    [t * a[0] * a[1] + s * a[2], t * a[1] * a[1] + c, t * a[1] * a[2] - s * a[0]],
+    [t * a[0] * a[2] - s * a[1], t * a[1] * a[2] + s * a[0], t * a[2] * a[2] + c]];
+}
+// held_pose.cpp: Rx(x) * Ry(y) * Rz(z), degrees.
+const euler = e => mulMM(mulMM(rot([1, 0, 0], e[0] * D2R), rot([0, 1, 0], e[1] * D2R)), rot([0, 0, 1], e[2] * D2R));
+
+// ---------- state ----------
+let body = null, hands = null, upmDiorama = 8333;
+// One set per grab (held.ini [held] / [held.collar] ...): bones {b: [x, y, z]}; hand {thumb: v|null, ...};
+// place: the right hand model against her chest bone (game units, degrees); placed: saved as [place].
+const GRABS = ['waist', 'collar', 'right_hand', 'left_hand'];
+const newGrab = () => ({ bones: {}, blend: 0.3, stiffness: 0.15, hand: { thumb: null, index: null, others: null },
+  place: { x: 0, y: -260, z: 420, yaw: 180, pitch: -20, roll: 0 }, placed: false });
+let grabs = {}; GRABS.forEach(g => grabs[g] = newGrab());
+let cur = 'waist', pose = grabs[cur];
+let selected = 1, savedJson = '';
+const undoStack = [];
+const MIRROR = { 1: 4, 2: 5, 3: 6, 4: 1, 5: 2, 6: 3, 9: 12, 10: 13, 11: 14, 12: 9, 13: 10, 14: 11 };
+const FINGERS = ['thumb', 'index', 'others'];
+const $ = id => document.getElementById(id);
+function status(msg, kind) { const s = $('status'); s.textContent = msg; s.className = kind || ''; }
+function snapshot() { return JSON.stringify({ grabs, cur }); }
+function restore(s) { const o = JSON.parse(s); grabs = o.grabs; cur = o.cur; pose = grabs[cur]; $('grab').value = cur; }
+function pushUndo() { undoStack.push(snapshot()); if (undoStack.length > 200) undoStack.shift(); }
+
+// ---------- UI ----------
+function slider(parent, name, min, max, step, get, set, opts = {}) {
+  const row = document.createElement('div'); row.className = 'slider';
+  const lab = document.createElement('span'); lab.textContent = name;
+  const r = document.createElement('input'); r.type = 'range'; r.min = min; r.max = max; r.step = step;
+  const n = document.createElement('input'); n.type = 'number'; n.step = step;
+  const refresh = () => { const v = get(); r.value = v; n.value = (+v).toFixed(step < 1 ? 2 : 0); };
+  let pushed = false;
+  const onIn = v => { if (!pushed && !opts.noUndo) { pushUndo(); pushed = true; } set(+v); refresh(); draw(); };
+  r.addEventListener('input', () => onIn(r.value));
+  r.addEventListener('change', () => { pushed = false; });
+  n.addEventListener('change', () => { pushed = false; onIn(n.value); pushed = false; });
+  row.append(lab, r, n); parent.append(row); refresh();
+  return refresh;
+}
+let boneRefresh = [];
+function buildBoneUI() {
+  const box = $('bones'); box.innerHTML = '';
+  body.names.forEach((name, b) => {
+    const bt = document.createElement('button');
+    bt.textContent = b + ' ' + name; bt.dataset.b = b;
+    bt.className = (b === selected ? 'sel' : '') + (pose.bones[b] ? ' set' : '');
+    bt.onclick = () => { selected = b; buildBoneUI(); draw(); };
+    box.append(bt);
+  });
+  const s = $('boneSliders'); s.innerHTML = '';
+  boneRefresh = ['x', 'y', 'z'].map((ax, i) => slider(s, ax + ' (deg)', -180, 180, 1,
+    () => (pose.bones[selected] || [0, 0, 0])[i],
+    v => { const e = pose.bones[selected] || [0, 0, 0]; e[i] = v; pose.bones[selected] = e; markSet(); }));
+  $('mirror').disabled = !(selected in MIRROR);
+}
+function markSet() {
+  for (const bt of $('bones').children) bt.classList.toggle('set', !!pose.bones[+bt.dataset.b]);
+}
+let handRefresh = [];
+function buildHandUI() {
+  const s = $('handSliders'); s.innerHTML = '';
+  handRefresh = FINGERS.map(f => {
+    const row = document.createElement('div'); row.className = 'row';
+    const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = pose.hand[f] != null;
+    cb.title = 'Set this finger while holding';
+    const wrap = document.createElement('div'); wrap.style.flex = '1';
+    row.append(cb, wrap); s.append(row);
+    const ref = slider(wrap, f, 0, 1, 0.01, () => pose.hand[f] ?? 0.0, v => { pose.hand[f] = v; cb.checked = true; });
+    cb.onchange = () => { pushUndo(); pose.hand[f] = cb.checked ? (pose.hand[f] ?? 0.8) : null; ref(); draw(); };
+    return () => { cb.checked = pose.hand[f] != null; ref(); };
+  });
+  const p = $('placeSliders'); p.innerHTML = '';
+  [['x', -1500, 1500, 10], ['y', -2000, 800, 10], ['z', -1500, 1500, 10], ['yaw', -180, 180, 1], ['pitch', -90, 90, 1],
+   ['roll', -180, 180, 1]].forEach(([k, a, b, st]) => slider(p, k, a, b, st, () => pose.place[k],
+     v => { pose.place[k] = v; pose.placed = true; $('placed').checked = true; }));
+  $('placed').checked = pose.placed;
+}
+function refreshAll() {
+  $('grab').value = cur; $('grabHint').textContent = GRAB_HINT[cur];
+  buildBoneUI(); buildHandUI();
+  $('blend').value = pose.blend; $('blendN').value = (+pose.blend).toFixed(2);
+  $('stiff').value = pose.stiffness; $('stiffN').value = (+pose.stiffness).toFixed(2);
+  draw();
+}
+$('blend').oninput = () => { pose.blend = +$('blend').value; $('blendN').value = pose.blend.toFixed(2); };
+$('blendN').onchange = () => { pose.blend = Math.max(0, Math.min(3, +$('blendN').value)); $('blend').value = pose.blend; };
+$('stiff').oninput = () => { pose.stiffness = +$('stiff').value; $('stiffN').value = pose.stiffness.toFixed(2); };
+$('stiffN').onchange = () => { pose.stiffness = Math.max(0, Math.min(1, +$('stiffN').value)); $('stiff').value = pose.stiffness; };
+$('mirror').onclick = () => {
+  if (!(selected in MIRROR)) return;
+  pushUndo();
+  const e = pose.bones[selected] || [0, 0, 0];
+  pose.bones[MIRROR[selected]] = [e[0], -e[1], -e[2]];  // her x is mirrored: twist and side swing flip
+  markSet(); draw(); status('Mirrored to bone ' + MIRROR[selected] + ' (' + body.names[MIRROR[selected]] + ').');
+};
+$('resetBone').onclick = () => { pushUndo(); delete pose.bones[selected]; buildBoneUI(); draw(); };
+$('undo').onclick = () => { if (!undoStack.length) return; restore(undoStack.pop()); refreshAll(); };
+const GRAB_HINT = {
+  waist: 'Held round her middle: her torso sits in your hand as placed here; arms and legs hang as a rag doll from it.',
+  collar: 'Held by the back of her collar: in the game she swings from your hand at her neck, a rag doll. This pose is where it starts.',
+  right_hand: 'Held by her right hand: she swings from that wrist, a rag doll. Unset, that arm starts raised over her head.',
+  left_hand: 'Held by her left hand: she swings from that wrist, a rag doll. Unset, that arm starts raised over her head.',
+};
+$('grab').onchange = () => { cur = $('grab').value; pose = grabs[cur]; refreshAll(); };
+const HAND_PRESETS = { pinch: { thumb: 0.75, index: 0.8, others: 0.95 }, wrap: { thumb: 0.6, index: 0.6, others: 0.6 },
+  fist: { thumb: 0.95, index: 0.95, others: 0.95 } };
+document.querySelectorAll('[data-hand]').forEach(b => b.onclick = () => {
+  pushUndo(); Object.assign(pose.hand, HAND_PRESETS[b.dataset.hand]); refreshAll();
+});
+$('placed').onchange = () => { pushUndo(); pose.placed = $('placed').checked; };
+// The grab's point on her (as body_model.cpp Anchor), in her coordinates.
+function grabPoint(P, g) {
+  const k = { waist: [0, [0, 0, 0]], collar: [7, [0, 40, -50]], right_hand: [3, [0, 70, 0]], left_hand: [6, [0, 70, 0]] }[g];
+  return add(P.T[k[0]], mulMV(P.M[k[0]], k[1]));
+}
+$('snap').onclick = () => {
+  if (!lastPose) return;
+  pushUndo();
+  // The hand's middle (its vertices' mean) onto the point.
+  let c = [0, 0, 0];
+  if (hands) { const n = hands.p.length / 3; for (let i = 0; i < n; i++) for (let a = 0; a < 3; a++) c[a] += hands.p[3 * i + a] / n; }
+  const R = placeRot(pose.place), off = mulMV(R, [c[0] * upmDiorama, -c[1] * upmDiorama, -c[2] * upmDiorama]);
+  const d = sub(sub(grabPoint(lastPose, cur), lastPose.T[0]), off);
+  pose.place.x = Math.round(d[0]); pose.place.y = Math.round(d[1]); pose.place.z = Math.round(d[2]);
+  pose.placed = true; refreshAll();
+};
+const PRESETS = {
+  none: {},
+  dangle: { 0: [-8, 0, 0], 1: [15, 0, 12], 2: [-20, 0, 0], 4: [15, 0, -12], 5: [-20, 0, 0], 7: [12, 0, 0],
+    9: [10, 0, 4], 10: [-15, 0, 0], 11: [25, 0, 0], 12: [6, 0, -4], 13: [-8, 0, 0], 14: [25, 0, 0] },
+  curl: { 0: [20, 0, 0], 1: [45, 0, 10], 2: [-70, 0, 0], 4: [45, 0, -10], 5: [-70, 0, 0], 7: [20, 0, 0],
+    9: [75, 0, 5], 10: [-110, 0, 0], 12: [75, 0, -5], 13: [-110, 0, 0] },
+  reach: { 1: [0, 0, 150], 2: [0, 0, 10], 4: [0, 0, -150], 5: [0, 0, -10], 7: [-15, 0, 0],
+    9: [-5, 0, 6], 12: [8, 0, -6], 13: [-25, 0, 0] },
+};
+document.querySelectorAll('[data-preset]').forEach(b => b.onclick = () => {
+  pushUndo(); pose.bones = JSON.parse(JSON.stringify(PRESETS[b.dataset.preset])); refreshAll();
+  status('Starting point "' + b.textContent + '": adjust from here, then Save.');
+});
+
+// ---------- skinning (as body_model.cpp) ----------
+function bonePose() {
+  const M = [], T = [];
+  for (let b = 0; b < 15; b++) {
+    const L = euler(pose.bones[b] || [0, 0, 0]), par = body.parent[b];
+    if (par < 0) { M[b] = L; T[b] = body.offset[0].slice(); continue; }
+    M[b] = mulMM(M[par], L);
+    T[b] = add(T[par], mulMV(M[par], body.offset[b]));
+  }
+  return { M, T };
+}
+let skinned = null;
+function skin() {
+  const { M, T } = bonePose();
+  const X = body.joints.map(() => null);
+  body.joints.forEach((j, i) => {
+    if (j.bone >= 0) {
+      const m = mulMM(M[j.bone], j.c);
+      X[i] = { m, t: sub(T[j.bone], mulMV(m, j.pivot)) };
+    } else X[i] = X[j.parent] || { m: I3(), t: [0, 0, 0] };
+  });
+  const n = body.pos.length / 3, out = skinned || new Float32Array(n * 3);
+  for (let v = 0; v < n; v++) {
+    const p = [body.pos[3 * v], body.pos[3 * v + 1], body.pos[3 * v + 2]];
+    let o0 = 0, o1 = 0, o2 = 0;
+    for (let k = 0; k < 4; k++) {
+      const w = body.jw[8 * v + 4 + k]; if (!(w > 0)) break;
+      const x = X[body.jw[8 * v + k]]; if (!x) continue;
+      const q = add(mulMV(x.m, p), x.t);
+      o0 += q[0] * w; o1 += q[1] * w; o2 += q[2] * w;
+    }
+    out[3 * v] = o0; out[3 * v + 1] = o1; out[3 * v + 2] = o2;
+  }
+  skinned = out;
+  return { M, T };
+}
+// held_pose.cpp: [place] hand = x y z yaw pitch roll, Ry * Rx * Rz.
+const placeRot = pl => mulMM(mulMM(rot([0, 1, 0], pl.yaw * D2R), rot([1, 0, 0], pl.pitch * D2R)), rot([0, 0, 1], pl.roll * D2R));
+// The hand: hands.bin (metres, the hand model's own frame), its curls as controller_hands.cpp, at Diorama scale.
+function handTris() {
+  if (!hands) return null;
+  const nt = hands.p.length / 9, w = [0, 0, 0], f = [0, 0, 0];
+  FINGERS.forEach((k, g) => {
+    const c = pose.hand[k] ?? 0.3;
+    w[g] = c <= 0.5 ? 2 * c : 2 - 2 * c; f[g] = c <= 0.5 ? 0 : 2 * c - 1;
+  });
+  const place = pose.place, R = placeRot(place);
+  const chest = lastPose ? lastPose.T[0] : [0, -1174, 0];
+  const pos = new Float32Array(nt * 9), col = new Float32Array(nt * 9);
+  for (let t = 0; t < nt; t++) for (let k = 0; k < 3; k++) {
+    let p = [hands.p[9 * t + 3 * k], hands.p[9 * t + 3 * k + 1], hands.p[9 * t + 3 * k + 2]];
+    if (hands.curl.length) for (let g = 0; g < 3; g++) {
+      if (!w[g] && !f[g]) continue;
+      const base = 108 * t + 36 * g;
+      for (let a = 0; a < 3; a++) p[a] += w[g] * hands.curl[base + 3 * k + a] + f[g] * hands.curl[base + 18 + 3 * k + a];
+    }
+    // Controller frame (x right, y up, z back) to hers (x right, y down, z forward), metres to game units.
+    const q = mulMV(R, [p[0] * upmDiorama, -p[1] * upmDiorama, -p[2] * upmDiorama]);
+    const o = add(add(q, chest), [place.x, place.y, place.z]);
+    pos.set(o, 9 * t + 3 * k);
+    const c = hands.col[3 * t + k];
+    col.set([((c >> 16) & 255) / 255, ((c >> 8) & 255) / 255, (c & 255) / 255], 9 * t + 3 * k);
+  }
+  return { pos, col };
+}
+
+// ---------- WebGL ----------
+const canvas = $('c');
+const gl = canvas.getContext('webgl', { antialias: true, alpha: false });
+const VS = `attribute vec3 p; attribute vec2 uv; attribute vec3 col; uniform mat4 mvp; varying vec2 vUv; varying vec3 vCol;
+  void main(){ vUv = uv; vCol = col; gl_Position = mvp * vec4(p.x, -p.y, p.z, 1.0); gl_PointSize = 9.0; }`;
+const FS = `precision mediump float; varying vec2 vUv; varying vec3 vCol; uniform sampler2D tex; uniform int mode; uniform vec3 tint;
+  void main(){ if (mode == 0) { vec4 c = texture2D(tex, vUv); if (c.a < 0.5) discard; gl_FragColor = vec4(c.rgb, 1.0); }
+    else if (mode == 1) gl_FragColor = vec4(vCol, 1.0); else gl_FragColor = vec4(tint, 1.0); }`;
+function shader(t, s) { const sh = gl.createShader(t); gl.shaderSource(sh, s); gl.compileShader(sh); return sh; }
+const prog = gl.createProgram();
+gl.attachShader(prog, shader(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, FS));
+gl.linkProgram(prog); gl.useProgram(prog);
+const loc = { p: gl.getAttribLocation(prog, 'p'), uv: gl.getAttribLocation(prog, 'uv'), col: gl.getAttribLocation(prog, 'col'),
+  mvp: gl.getUniformLocation(prog, 'mvp'), mode: gl.getUniformLocation(prog, 'mode'), tint: gl.getUniformLocation(prog, 'tint') };
+const buf = () => gl.createBuffer();
+const B = { pos: buf(), uv: buf(), idx: [], hpos: buf(), hcol: buf(), pts: buf(), zero: buf() };
+let texs = [];
+function upload(b, data) { gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW); }
+function attrib(l, b, n) { if (l < 0) return; gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, n, gl.FLOAT, false, 0, 0); }
+function constAttrib(l, n) { if (l < 0) return; gl.disableVertexAttribArray(l); if (n === 2) gl.vertexAttrib2f(l, 0, 0); else gl.vertexAttrib3f(l, 1, 1, 1); }
+
+// Orbit camera round her middle.
+const cam = { yaw: 200, pitch: 10, dist: 2600, target: [0, -900, 0] };
+function mvpMatrix() {
+  const w = canvas.width, h = canvas.height, f = 1 / Math.tan(35 * D2R), a = w / h;
+  const cy = Math.cos(cam.yaw * D2R), sy = Math.sin(cam.yaw * D2R), cp = Math.cos(cam.pitch * D2R), sp = Math.sin(cam.pitch * D2R);
+  const tg = [cam.target[0], -cam.target[1], cam.target[2]];
+  const eye = [tg[0] + cam.dist * cp * sy, tg[1] + cam.dist * sp, tg[2] + cam.dist * cp * cy];
+  const fz = sub(eye, tg); const lz = Math.hypot(...fz); const z = fz.map(v => v / lz);
+  let x = [z[2], 0, -z[0]]; const lx = Math.hypot(...x) || 1; x = x.map(v => v / lx);
+  const y = [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]];
+  const view = [x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0,
+    -(x[0] * eye[0] + x[1] * eye[1] + x[2] * eye[2]), -(y[0] * eye[0] + y[1] * eye[1] + y[2] * eye[2]),
+    -(z[0] * eye[0] + z[1] * eye[1] + z[2] * eye[2]), 1];
+  const n = 20, fr = 60000;
+  const proj = [f / a, 0, 0, 0, 0, f, 0, 0, 0, 0, (fr + n) / (n - fr), -1, 0, 0, 2 * fr * n / (n - fr), 0];
+  const o = new Float32Array(16);
+  for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) {
+    let s = 0; for (let k = 0; k < 4; k++) s += proj[k * 4 + j] * view[i * 4 + k]; o[i * 4 + j] = s;
+  }
+  return o;
+}
+let lastPose = null, lastMvp = null;
+function draw() {
+  if (!body) return;
+  const dpr = window.devicePixelRatio || 1;
+  const W = Math.floor(canvas.clientWidth * dpr), H = Math.floor(canvas.clientHeight * dpr);
+  if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
+  gl.viewport(0, 0, W, H);
+  gl.clearColor(0.08, 0.09, 0.1, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST);
+  lastPose = skin();
+  lastMvp = mvpMatrix();
+  gl.uniformMatrix4fv(loc.mvp, false, lastMvp);
+  upload(B.pos, skinned);
+  attrib(loc.p, B.pos, 3); attrib(loc.uv, B.uv, 2); constAttrib(loc.col, 3);
+  gl.uniform1i(loc.mode, 0);
+  body.batches.forEach((bt, i) => {
+    const t = texs[bt[2]]; if (!t) return;
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, B.idx[i]);
+    gl.drawElements(gl.TRIANGLES, bt[1], gl.UNSIGNED_SHORT, 0);
+  });
+  const hd = handTris();
+  if (hd) {
+    upload(B.hpos, hd.pos); upload(B.hcol, hd.col);
+    attrib(loc.p, B.hpos, 3); attrib(loc.col, B.hcol, 3); constAttrib(loc.uv, 2);
+    gl.uniform1i(loc.mode, 1);
+    gl.drawArrays(gl.TRIANGLES, 0, hd.pos.length / 3);
+  }
+  // The joints: dots on top, the chosen one orange.
+  gl.disable(gl.DEPTH_TEST);
+  const pts = new Float32Array(45); lastPose.T.forEach((t, b) => pts.set(t, 3 * b));
+  upload(B.pts, pts); attrib(loc.p, B.pts, 3); constAttrib(loc.uv, 2); constAttrib(loc.col, 3);
+  gl.uniform1i(loc.mode, 2);
+  gl.uniform3f(loc.tint, 0.55, 0.62, 0.7); gl.drawArrays(gl.POINTS, 0, 15);
+  gl.uniform3f(loc.tint, 0.88, 0.63, 0.29); gl.drawArrays(gl.POINTS, selected, 1);
+}
+function project(p) {
+  const m = lastMvp, v = [p[0], -p[1], p[2], 1], o = [0, 0, 0, 0];
+  for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++) o[j] += m[i * 4 + j] * v[i];
+  return [(o[0] / o[3] * 0.5 + 0.5) * canvas.clientWidth, (0.5 - o[1] / o[3] * 0.5) * canvas.clientHeight, o[3]];
+}
+let drag = null;
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+canvas.addEventListener('mousedown', e => { drag = { x: e.clientX, y: e.clientY, b: e.button, moved: false }; });
+window.addEventListener('mouseup', e => {
+  if (drag && !drag.moved && drag.b === 0 && lastPose) {
+    const r = canvas.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
+    let best = -1, bd = 14 * 14;
+    lastPose.T.forEach((t, b) => { const s = project(t); if (s[2] <= 0) return; const d = (s[0] - mx) ** 2 + (s[1] - my) ** 2; if (d < bd) { bd = d; best = b; } });
+    if (best >= 0) { selected = best; buildBoneUI(); draw(); }
+  }
+  drag = null;
+});
+window.addEventListener('mousemove', e => {
+  if (!drag) return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+  if (Math.abs(dx) + Math.abs(dy) > 2) drag.moved = true;
+  drag.x = e.clientX; drag.y = e.clientY;
+  if (drag.b === 0) { cam.yaw -= dx * 0.4; cam.pitch = Math.max(-85, Math.min(85, cam.pitch + dy * 0.4)); }
+  else { const k = cam.dist / 600; cam.target[0] -= dx * k * Math.cos(cam.yaw * D2R); cam.target[2] += dx * k * Math.sin(cam.yaw * D2R); cam.target[1] += dy * k; }
+  draw();
+});
+canvas.addEventListener('wheel', e => { e.preventDefault(); cam.dist = Math.max(600, Math.min(20000, cam.dist * (e.deltaY > 0 ? 1.1 : 0.9))); draw(); }, { passive: false });
+window.addEventListener('resize', draw);
+
+// ---------- loading and saving ----------
+async function api(path, opt) { const r = await fetch(path, opt); const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status); return j; }
+async function loadBody(pack) {
+  status('Loading ' + pack + '...');
+  body = await api('/api/body?pack=' + encodeURIComponent(pack));
+  skinned = null;
+  upload(B.uv, new Float32Array(body.uv));
+  B.idx.forEach(b => gl.deleteBuffer(b));
+  B.idx = body.batches.map(bt => {
+    const b = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, b);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(body.indices.slice(bt[0], bt[0] + bt[1])), gl.STATIC_DRAW);
+    return b;
+  });
+  texs.forEach(t => gl.deleteTexture(t)); texs = [];
+  await Promise.all(body.textures.map((src, i) => new Promise(res => {
+    const im = new Image();
+    im.onload = () => {
+      const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, im);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      texs[i] = t; res();
+    };
+    im.onerror = res; im.src = src;
+  })));
+  await loadHeld();
+}
+async function loadHeld() {
+  const h = await api('/api/held?body=' + encodeURIComponent($('body').value));
+  grabs = {};
+  GRABS.forEach(g => {
+    const s = h.grabs[g] || {}, n = newGrab();
+    n.bones = s.bones || {}; n.blend = s.blend ?? 0.3; n.stiffness = s.stiffness ?? 0.15;
+    FINGERS.forEach(f => { n.hand[f] = (s.hand || {})[f] ?? null; });
+    if (s.place) { ['x', 'y', 'z', 'yaw', 'pitch', 'roll'].forEach((k, i) => n.place[k] = s.place[i]); n.placed = true; }
+    grabs[g] = n;
+  });
+  pose = grabs[cur];
+  savedJson = snapshot(); undoStack.length = 0;
+  refreshAll();
+  status(h.exists ? 'Loaded held.ini.' : 'No held.ini in this pack yet: she keeps the game\'s pose until you save one.');
+}
+async function loadHands(pack) {
+  hands = pack ? await api('/api/hands?pack=' + encodeURIComponent(pack)) : null; draw();
+}
+$('save').onclick = async () => {
+  try {
+    const out = {};
+    GRABS.forEach(g => {
+      const s = grabs[g], hand = {};
+      FINGERS.forEach(f => { if (s.hand[f] != null) hand[f] = s.hand[f]; });
+      out[g] = { bones: s.bones, blend: s.blend, stiffness: s.stiffness, hand,
+        place: s.placed ? ['x', 'y', 'z', 'yaw', 'pitch', 'roll'].map(k => s.place[k]) : null };
+    });
+    const r = await api('/api/held', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ body: $('body').value, grabs: out }) });
+    savedJson = snapshot(); status('Saved ' + r.saved, 'ok');
+  } catch (e) { status('Save failed: ' + e.message, 'bad'); }
+};
+$('reload').onclick = () => loadHeld().catch(e => status(e.message, 'bad'));
+window.addEventListener('beforeunload', e => { if (body && snapshot() !== savedJson) { e.preventDefault(); e.returnValue = ''; } });
+(async () => {
+  try {
+    const p = await api('/api/packs');
+    const ch = p.chosen || {};
+    upmDiorama = (ch.units_per_metre || 1000) / (ch.diorama_scale || 0.12);
+    $('body').innerHTML = p.bodies.map(n => `<option>${n}</option>`).join('');
+    $('hands').innerHTML = '<option value="">(none)</option>' + p.hands.map(n => `<option>${n}</option>`).join('');
+    if (ch.regina && p.bodies.includes(ch.regina)) $('body').value = ch.regina;
+    if (ch.hands && p.hands.includes(ch.hands)) $('hands').value = ch.hands;
+    $('body').onchange = () => loadBody($('body').value).catch(e => status(e.message, 'bad'));
+    $('hands').onchange = () => loadHands($('hands').value).catch(e => status(e.message, 'bad'));
+    if (!p.bodies.length) return status('No Regina packs in mods\\player\\regina.', 'bad');
+    await loadBody($('body').value);
+    await loadHands($('hands').value);
+  } catch (e) { status(e.message, 'bad'); }
+})();
+</script>
+</body>
+</html>

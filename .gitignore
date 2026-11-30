@@ -1,0 +1,50 @@
+# Build output
+build/
+dist/
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.lib
+
+# Built release zips (published as release downloads, not kept in the repo)
+release/
+
+# The optional model packs: shipped only as the Model Packs release download (their own CC licences)
+model_packs/
+
+# Backups of every build
+backups/
+
+# Working notes (development history and research, not for publishing)
+HANDOVER.md
+FINDINGS.md
+VR_MODDING_WORKFLOW.md
+4gb address space.md
+docs/
+
+# Logs and test output, wherever they land
+*.log
+dcvr.running
+dcvr_capture_*
+dcvr_state_watch*.txt
+dcvr_problems.txt
+dcvr_god.txt
+dcvr_lights.txt
+dcvr_room_parts.ini
+dcvr_actions.json
+dcvr_bind_*.json
+*.bmp
+
+# Python
+__pycache__/
+*.pyc
+
+# Editor and tool leftovers
+*.bak
+*.tmp
+*.orig
+.vs/
+.vscode/
+Thumbs.db
+desktop.ini

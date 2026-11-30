@@ -1,0 +1,980 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Grip Tool</title>
+<style>
+:root {
+  --bg: #16181c; --panel: #1e2126; --line: #2e333a; --text: #e4e6ea; --dim: #9aa1ab; --accent: #6cb4ff;
+  --warn: #ffb35c; --good: #7fd18b; --field: #121418;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+  font: 13px/1.35 "Segoe UI", system-ui, sans-serif; }
+#app { display: flex; height: 100%; }
+#side { width: 380px; min-width: 300px; overflow-y: auto; background: var(--panel); border-right: 1px solid var(--line);
+  padding: 10px 12px 40px; }
+#view { flex: 1; position: relative; min-width: 0; }
+canvas { width: 100%; height: 100%; display: block; cursor: grab; }
+canvas.dragging { cursor: grabbing; }
+h1 { font-size: 15px; margin: 2px 0 8px; font-weight: 600; }
+h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin: 16px 0 6px;
+  font-weight: 600; display: flex; align-items: center; justify-content: space-between; }
+label.sel { display: flex; align-items: center; gap: 8px; margin: 4px 0; }
+label.sel span { width: 64px; color: var(--dim); }
+select, input[type=number], button { background: var(--field); color: var(--text); border: 1px solid var(--line);
+  border-radius: 4px; font: inherit; }
+select { flex: 1; padding: 4px; }
+button { padding: 5px 10px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button.primary { background: #20456b; border-color: #2f6aa3; }
+button.small { padding: 2px 7px; font-size: 12px; }
+.row { display: grid; grid-template-columns: 62px 1fr 74px; gap: 6px; align-items: center; margin: 2px 0; }
+.row .name { color: var(--dim); white-space: nowrap; }
+.row input[type=range] { width: 100%; accent-color: var(--accent); }
+.row input[type=number] { width: 74px; padding: 2px 4px; text-align: right; }
+.row.changed .name { color: var(--warn); }
+.finger { border: 1px solid var(--line); border-radius: 6px; margin: 6px 0; }
+.finger > summary { padding: 5px 8px; cursor: pointer; font-weight: 600; }
+.finger .seg { padding: 2px 8px 6px; border-top: 1px solid var(--line); }
+.finger .seg.active { background: #233142; }
+.seg .title { display: flex; justify-content: space-between; color: var(--dim); margin: 4px 0 2px; cursor: pointer; }
+.buttons { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0; }
+.buttons button.on { background: #20456b; border-color: #6cb4ff; }
+.note { color: var(--dim); font-size: 12px; margin: 4px 0; }
+#status { margin: 6px 0; min-height: 18px; font-size: 12px; }
+#status.ok { color: var(--good); } #status.err { color: #ff7b7b; } #status.warn { color: var(--warn); }
+#rulerText { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none; }
+#overlay { position: absolute; left: 10px; top: 10px; display: flex; gap: 6px; flex-wrap: wrap; }
+#overlay button { background: rgba(18,20,24,.85); }
+#overlay label { background: rgba(18,20,24,.85); border: 1px solid var(--line); border-radius: 4px; padding: 4px 8px;
+  display: flex; gap: 5px; align-items: center; }
+#help { position: absolute; left: 10px; bottom: 10px; color: var(--dim); font-size: 12px;
+  background: rgba(18,20,24,.8); padding: 6px 9px; border-radius: 4px; }
+#dirty { color: var(--warn); font-weight: 600; }
+kbd { background: #2a2e35; border-radius: 3px; padding: 0 4px; font-size: 11px; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="side">
+    <h1>Grip tool <span id="dirty"></span></h1>
+    <label class="sel"><span>Model</span><select id="body"></select></label>
+    <label class="sel"><span>Gun</span><select id="gun"></select></label>
+    <div class="note" id="info"></div>
+    <div class="buttons">
+      <button class="primary" id="save" title="Ctrl+S">Save grip</button>
+      <button id="reload">Reload</button>
+      <button id="undo" title="Ctrl+Z">Undo</button>
+      <button id="redo" title="Ctrl+Y">Redo</button>
+    </div>
+    <div id="status"></div>
+
+    <h2>Hand against the gun <span><button class="small" id="fitGun" title="moves the gun (all models) so this hand sits where the game's hand is, on the controller">Hand to controller</button>
+      <button class="small" id="resetHand">Reset</button></span></h2>
+    <div class="note">Moves along and turns about the gun's own axes, round its grip point.</div>
+    <div id="handRows"></div>
+
+    <h2>Fingers <span><button class="small" id="mirrorOff">Spread/twist 0</button>
+      <button class="small" id="resetFingers">Game default</button></span></h2>
+    <div class="note">Click a joint in the view or a joint's title to pick it. Bend closes the finger.</div>
+    <div id="fingers"></div>
+    <div id="triggerRow"></div>
+    <div class="row"><span class="name" title="trigger preview only, not saved">pull %</span><input type="range"
+      id="pullRange" min="0" max="100" step="1" value="0"><input type="number" id="pullNum" min="0" max="100" step="1"
+      value="0"></div>
+    <div class="buttons"><button class="small" id="pullHold" title="hold for a full pull">Hold to pull</button>
+      <label><input type="checkbox" id="pullCycle"> Squeeze over and over</label></div>
+    <div class="note">Trigger: how far each index joint closes more at a full pull, in game. The preview pull shows it
+      here (0% = resting, 100% = fully pulled); it is not saved.</div>
+
+    <h2>Off hand (two hands on the gun) <button class="small" id="resetOff">Reset</button></h2>
+    <div class="buttons" id="styleButtons"></div>
+    <div class="note" id="styleNote"></div>
+    <label class="note"><input type="checkbox" id="offOn"> <span id="offOnText">Put the off hand on this gun while both hands hold it</span></label>
+    <div class="note">Her left hand (your off hand; mirrored in the game when left-handed). Moves along and turns about
+      the gun's axes, round its wrist. The game puts it here while two hands are on the gun (first person, tracked
+      arms).</div>
+    <div id="offRows"></div>
+    <h2>Off-hand fingers <button class="small" id="copyFingers" title="the right hand's bends onto the off hand">Copy right hand</button></h2>
+    <div id="offFingers"></div>
+    <h2>Support spot <span><button class="small" id="snapSupport">Snap to off-hand palm</button>
+      <button class="small" id="saveSupport">Save to dcvr.ini</button></span></h2>
+    <div class="note">Where the off controller is when it holds the gun (the yellow dot): the off-hand grip only aims
+      within support_radius of it. Gun frame, game units. Save grip stores it for this model and gun, and the game
+      uses it straight away; Save to dcvr.ini sets the fallback for models and guns without one (read at start).</div>
+    <div id="supportRows"></div>
+    <div class="note" id="supportInfo"></div>
+
+    <h2>Gun &ndash; all models <button class="small" id="savePlacement" title="saved in the gun pack's pack.ini, used by every model">Save for all models</button></h2>
+    <div class="note">The gun against the controller (the VR menu's Gun up / forward / tilt, plus side, yaw and
+      roll), and its size. These belong to the pistol, not the model: every player model uses them. The hand rides along with it. Saved to the pistol pack's pack.ini, separately from the grip.</div>
+    <div id="placeRows"></div>
+  </div>
+  <div id="view">
+    <canvas id="c"></canvas>
+    <canvas id="rulerText"></canvas>
+    <div id="overlay">
+      <button data-view="right">Right</button><button data-view="left">Left</button>
+      <button data-view="top">Top</button><button data-view="front">Front</button><button data-view="back">Back</button>
+      <button data-view="under">Under</button>
+      <label><input type="checkbox" id="xray"> See-through hand</label>
+      <label><input type="checkbox" id="showGun" checked> Gun</label>
+      <label><input type="checkbox" id="showAxes" checked> Axes</label>
+      <label><input type="checkbox" id="showJoints" checked> Joints</label>
+      <label title="through the gun's grip point, along its right (x), up (y) and forward (z); ticks every 1 cm"><input type="checkbox" id="showRuler" checked> Ruler</label>
+    </div>
+    <div id="help">Left drag: orbit &middot; right drag or <kbd>Shift</kbd>+drag: pan &middot; wheel: zoom &middot;
+      sliders: <kbd>&larr;</kbd><kbd>&rarr;</kbd> fine, <kbd>Shift</kbd> &times;10 &middot; axes: red right, green up,
+      blue forward (gun frame)</div>
+  </div>
+</div>
+<script>
+'use strict';
+// ---------- maths (row-major 3x3 like the mod's C++) ----------
+const D2R = Math.PI / 180;
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const scale = (a, k) => [a[0] * k, a[1] * k, a[2] * k];
+const norm = a => { const l = Math.hypot(a[0], a[1], a[2]); return l > 1e-9 ? scale(a, 1 / l) : null; };
+const mulMV = (m, v) => [m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
+  m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2], m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2]];
+const mulMM = (a, b) => [0, 1, 2].map(i => [0, 1, 2].map(j => a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j]));
+const transpose = m => [0, 1, 2].map(i => [0, 1, 2].map(j => m[j][i]));
+const fromCols = (a, b, c) => [[a[0], b[0], c[0]], [a[1], b[1], c[1]], [a[2], b[2], c[2]]];
+const I3 = () => [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+// Affine: {m, t}; apply = m p + t.
+const apply = (x, p) => add(mulMV(x.m, p), x.t);
+const compose = (a, b) => ({ m: mulMM(a.m, b.m), t: add(mulMV(a.m, b.t), a.t) });
+const invRigid = a => { const mt = transpose(a.m); return { m: mt, t: scale(mulMV(mt, a.t), -1) }; };
+// body_model.cpp Rotation(): about the unit axis.
+function rot(a, ang) {
+  const c = Math.cos(ang), s = Math.sin(ang), t = 1 - c;
+  return [[t * a[0] * a[0] + c, t * a[0] * a[1] - s * a[2], t * a[0] * a[2] + s * a[1]],
+    [t * a[0] * a[1] + s * a[2], t * a[1] * a[1] + c, t * a[1] * a[2] - s * a[0]],
+    [t * a[0] * a[2] - s * a[1], t * a[1] * a[2] + s * a[0], t * a[2] * a[2] + c]];
+}
+// The mod's turn in a frame's own axes (x right, y up, z forward): tilt (muzzle up), then yaw (muzzle to
+// the left) about the new up, then roll about the new forward. Columns: the new right, up, forward.
+function euler(tilt, yaw, roll) {
+  const [cp, sp] = [Math.cos(tilt * D2R), Math.sin(tilt * D2R)];
+  const [cy, sy] = [Math.cos(yaw * D2R), Math.sin(yaw * D2R)];
+  const [cr, sr] = [Math.cos(roll * D2R), Math.sin(roll * D2R)];
+  let r = [1, 0, 0], u = [0, 1, 0], f = [0, 0, 1];
+  const f1 = add(scale(f, cp), scale(u, sp)), u1 = sub(scale(u, cp), scale(f, sp));
+  const f2 = sub(scale(f1, cy), scale(r, sy)), r2 = add(scale(r, cy), scale(f1, sy));
+  const r3 = sub(scale(r2, cr), scale(u1, sr)), u3 = add(scale(u1, cr), scale(r2, sr));
+  return fromCols(r3, u3, f2);
+}
+
+// ---------- state ----------
+let packs = null, body = null, gun = null, axes = null;
+let G0 = null;            // the game's gun frame in the hand bone's space
+let placement = null;
+let gunScaleLoaded = 0;  // the pack's size when it was loaded, for the percentage     // the pistol pack's placement now
+let state = null;         // {reference[6], hand[6], trigger, joints{name: [bend, spread, twist]}, off{on, hand[6]}, support[3]}
+let saved = '';           // JSON of the last saved / loaded state
+let placementSaved = '';
+let selected = null;      // finger joint key
+const undo = [], redo = [];
+const HAND_KEYS = [['x', 'right', 'mm'], ['y', 'up', 'mm'], ['z', 'forward', 'mm'], ['tilt', '', 'deg'],
+  ['yaw', '', 'deg'], ['roll', '', 'deg']];
+const PLACE_KEYS = ['up', 'forward', 'side', 'tilt', 'yaw', 'roll'];
+const FINGERS = ['thumb', 'index', 'middle', 'ring', 'pinky', 'others'];
+
+const $ = id => document.getElementById(id);
+function status(msg, kind) { const s = $('status'); s.textContent = msg; s.className = kind || ''; }
+const SLOT_TITLE = { pistol: 'Pistol', shotgun: 'Shotgun', grenade_gun: 'Grenade gun' };
+function gunSlot() { return $('gun').value.split('|')[0] || 'pistol'; }
+function gunPack() { return $('gun').value.split('|')[1] || ''; }
+function section() {
+  const s = gunSlot(), p = gunPack() || 'game';
+  return s === 'pistol' ? p : s + ':' + p;
+}
+function jkey(f) { return (f.side === 0 ? 'off_' : '') + f.finger + '_' + f.seg; }
+// The off hand and support spot's defaults (gun frame, game units): under the grip for the pistol, under the
+// barrel for the long guns.
+// Off-hand styles: the pistol's three, each its own pose and support spot ("<name>:" keys in grip.ini); the
+// long guns' one (no prefix). The game uses the style whose spot the off hand is nearest when it takes the gun.
+const STYLES = { pistol: [['teacup', 'Teacup'], ['low', 'Low grip'], ['wrist', 'Wrist brace']], other: [['', 'On the gun']] };
+const STYLE_DEFAULT = {   // off hand [x y z tilt yaw roll], support spot [x y z] (gun frame)
+  teacup: [[0, -110, -10, 0, 0, 0], [0, -110, 0]], low: [[0, -60, 30, 0, 0, 0], [0, -60, 20]],
+  wrist: [[0, -40, -110, 0, 0, 0], [0, -30, -90]], '': [[0, -40, 260, 0, 0, 0], [0, -40, 260]] };
+function styles() { return gunSlot() === 'pistol' ? STYLES.pistol : STYLES.other; }
+function offDefault(name) { return STYLE_DEFAULT[name !== undefined ? name : state.style][0].slice(); }
+// The working copy (state.off, state.support, the off_ joints) is the style shown; the others wait in
+// state.styles. stash() puts the working copy back, unstash() brings a style out.
+function offJoints(j) { const o = {}; for (const k in j) if (k.startsWith('off_')) o[k] = j[k].slice(); return o; }
+function stash() {
+  state.styles[state.style] = { on: state.off.on, hand: state.off.hand.slice(), support: state.support.slice(),
+    joints: offJoints(state.joints) };
+}
+function unstash(name) {
+  const st = state.styles[name] || styleDefault(name);
+  state.style = name;
+  state.off = { on: st.on, hand: st.hand.slice() };
+  state.support = st.support.slice();
+  for (const k in st.joints) state.joints[k] = st.joints[k].slice();
+}
+function styleDefault(name) {
+  const j = {};
+  for (const f of body.fingers) if (f.side === 0) j[jkey(f)] = [+f.default_bend.toFixed(1), 0, 0];
+  const d = STYLE_DEFAULT[name] || STYLE_DEFAULT[''];
+  return { on: name === '' || name === 'teacup', hand: d[0].slice(), support: d[1].slice(), joints: j };
+}
+// The grip as it would be saved: compared for "not saved".
+function canon() {
+  if (!state) return '';
+  const st = JSON.parse(JSON.stringify(state.styles));
+  st[state.style] = { on: state.off.on, hand: state.off.hand, support: state.support, joints: offJoints(state.joints) };
+  for (const k in st) if (!st[k].on) delete st[k];   // a style not in use is not saved
+  const right = {}; for (const k in state.joints) if (!k.startsWith('off_')) right[k] = state.joints[k];
+  return JSON.stringify({ r: state.reference, h: state.hand, t: state.trigger, j: right, s: st });
+}
+function styleButtons() {
+  const b = $('styleButtons'); b.innerHTML = '';
+  const list = styles();
+  $('styleNote').textContent = list.length > 1 ? 'Each style has its own pose and support spot (the yellow dot). In the ' +
+    'game, the one whose spot your off hand is nearest when it grips is used.' : '';
+  $('offOnText').textContent = list.length > 1 ? 'Use this style' : 'Put the off hand on this gun while both hands hold it';
+  if (list.length < 2) return;
+  for (const [name, title] of list) {
+    const e = document.createElement('button'); e.className = 'small' + (name === state.style ? ' on' : '');
+    e.textContent = title + (state.styles[name] && state.styles[name].on && name !== state.style ? ' \u2713' : '');
+    e.onclick = () => { if (name === state.style) return; stash(); unstash(name); refreshRows(); styleButtons(); changed(); };
+    b.appendChild(e);
+  }
+}
+// The support spot between the gun frame (game units) and the gun hand controller's frame (metres, x right,
+// y up, z back; right-handed): hands.cpp PlaceHand with gun_setup.cpp GunPoseNow's barrel and down.
+function ctrlFrame() {
+  const v = packs.vr, a = v.fp_gun_pitch * D2R;
+  const b = [0, -Math.sin(a), -Math.cos(a)], d = [0, -Math.cos(a), Math.sin(a)];
+  return { R: fromCols(cross(b, d), scale(d, -1), b), upm: v.units_per_metre / Math.max(0.1, v.world_scale) };
+}
+function toCtrl(p) { const c = ctrlFrame(); return scale(mulMV(c.R, p), 1 / c.upm); }
+function fromCtrl(s) { const c = ctrlFrame(); return scale(mulMV(transpose(c.R), s), c.upm); }
+// The gun's placement as a turn and move in the gun frame; ride = now * reference^-1.
+function local(p) { return { m: euler(p[3], p[4], p[5]), t: [p[2], p[0], p[1]] }; }
+function ride() { return compose(local(placementArray()), invRigid(local(state.reference))); }
+function supportNow() { return apply(ride(), state.support); }
+
+function gunFrame0() {
+  const f = norm(axes.barrel);
+  let d = axes.down;
+  d = norm(sub(d, scale(f, dot(d, f))));
+  const third = cross(f, d);
+  return { m: fromCols(third, scale(d, -1), f), t: axes.at.slice() };
+}
+function placed(p) {  // gun frame after a placement [up forward side tilt yaw roll]
+  return compose(G0, { m: euler(p[3], p[4], p[5]), t: [p[2], p[0], p[1]] });
+}
+function placementArray() { return gun ? PLACE_KEYS.map(k => placement[k]) : [0, 0, 0, 0, 0, 0]; }
+// The hand bone's correction: the gun now, the hand against it, back out of the gun it was measured on.
+function handCorrection() {
+  const now = placed(placementArray()), ref = placed(state.reference);
+  const h = state.hand;
+  return compose(compose(now, { m: euler(h[3], h[4], h[5]), t: [h[0], h[1], h[2]] }), invRigid(ref));
+}
+
+// ---------- posing ----------
+// The off hand's bone in the gun frame (grip_pose.cpp GripCurrent): ride * [Euler(off), xyz] * B, B the
+// right hand bone's axes in the gun frame.
+function offPose() {
+  const o = state.off.hand;
+  return compose(compose(ride(), { m: euler(o[3], o[4], o[5]), t: [o[0], o[1], o[2]] }), { m: transpose(G0.m), t: [0, 0, 0] });
+}
+function boneJoint(bone) { return body.joints.find(j => j.bone === bone); }
+function jointTransforms() {
+  const J = body.joints, n = J.length, x = new Array(n);
+  const W = handCorrection();
+  const hj = J[3];
+  const c3 = { m: hj.c, t: scale(mulMV(hj.c, hj.pivot), -1) };
+  const hand = compose(W, c3);
+  const lj = boneJoint(6);
+  const left = lj ? compose(compose(G0, offPose()), { m: lj.c, t: scale(mulMV(lj.c, lj.pivot), -1) }) : hand;
+  const byJoint = {};
+  for (const f of body.fingers) byJoint[f.joint] = f;
+  for (let i = 0; i < n; i++) {
+    const j = J[i];
+    if (j.bone >= 0) { x[i] = j.bone >= 4 && j.bone <= 6 ? left : hand; continue; }   // rigid with the hand (wrist straight)
+    const f = byJoint[i];
+    if (!f) { x[i] = x[j.parent]; continue; }
+    const v = state.joints[jkey(f)] || [f.default_bend, 0, 0];
+    const bend = v[0] + (f.finger === 'index' && f.side === 1 ? state.trigger * previewPull : 0);
+    const r = mulMM(mulMM(rot(f.axis, bend * D2R), rot(f.spread, v[1] * D2R)), rot(f.dir, v[2] * D2R));
+    const l = { m: r, t: sub(j.pivot, mulMV(r, j.pivot)) };
+    x[i] = compose(x[j.parent], l);
+  }
+  x.left = left; x.right = hand;
+  return x;
+}
+
+// ---------- WebGL ----------
+const canvas = $('c');
+const gl = canvas.getContext('webgl', { antialias: true, alpha: false });
+const meshVS = `attribute vec3 p; attribute vec3 n; attribute vec2 uv; uniform mat4 mvp; uniform mat3 nm;
+varying vec3 vn; varying vec2 vuv; void main(){ vn = nm * n; vuv = uv; gl_Position = mvp * vec4(p, 1.0); }`;
+const meshFS = `precision mediump float; varying vec3 vn; varying vec2 vuv; uniform sampler2D tex; uniform float alpha;
+uniform float cut; uniform vec3 tint; void main(){ vec4 c = texture2D(tex, vuv); if (c.a < cut) discard;
+vec3 n = normalize(vn); float l = 0.35 + 0.65 * max(dot(n, normalize(vec3(0.4, 0.8, 0.6))), 0.0)
+ + 0.2 * max(dot(n, normalize(vec3(-0.5, -0.3, -0.6))), 0.0);
+gl_FragColor = vec4(c.rgb * l * tint, alpha); }`;
+const lineVS = `attribute vec3 p; attribute vec3 col; uniform mat4 mvp; uniform float ps; varying vec3 vc;
+void main(){ vc = col; gl_Position = mvp * vec4(p, 1.0); gl_PointSize = ps; }`;
+const lineFS = `precision mediump float; varying vec3 vc; uniform float round; void main(){
+if (round > 0.5) { vec2 d = gl_PointCoord - 0.5; if (dot(d, d) > 0.25) discard; } gl_FragColor = vec4(vc, 1.0); }`;
+function program(vs, fs) {
+  const p = gl.createProgram();
+  for (const [t, s] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+    const sh = gl.createShader(t); gl.shaderSource(sh, s); gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh));
+    gl.attachShader(p, sh);
+  }
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  return p;
+}
+const meshProg = program(meshVS, meshFS), lineProg = program(lineVS, lineFS);
+gl.getExtension('OES_element_index_uint');
+const white = texture(null);
+function texture(img) {
+  const t = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  if (img) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+  else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([200, 200, 200, 255]));
+  const pow2 = img && (img.width & (img.width - 1)) === 0 && (img.height & (img.height - 1)) === 0;
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, pow2 ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, pow2 ? gl.REPEAT : gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, pow2 ? gl.REPEAT : gl.CLAMP_TO_EDGE);
+  if (pow2) gl.generateMipmap(gl.TEXTURE_2D);
+  return t;
+}
+function loadImage(src) {
+  return new Promise((ok, bad) => { const i = new Image(); i.onload = () => ok(i); i.onerror = bad; i.src = src; });
+}
+const buf = () => gl.createBuffer();
+const handBufs = { p: buf(), n: buf(), uv: buf(), idx: [] };
+const gunBufs = { p: buf(), n: buf(), uv: buf(), count: 0 };
+const lineBuf = { p: buf(), c: buf() };
+
+// Display space: the game's own gun frame (G0), whatever the hand bone's axes: x its right, y up, z its
+// muzzle (toward you in the default view). A rotation of the bone space, so nothing is mirrored.
+const toView = v => mulMV(transpose(G0.m), sub(v, G0.t));
+const toViewDir = v => mulMV(transpose(G0.m), v);
+
+let handPosed = null, jointPoints = [], offVertsMean = null;
+let previewPull = 0;   // 0..1, the trigger preview (not saved)
+function poseHand() {
+  if (!body) return;
+  const x = jointTransforms();
+  const V = body.verts, nv = V.length;
+  const P = new Float32Array(nv * 3), N = new Float32Array(nv * 3);
+  for (let i = 0; i < nv; i++) {
+    const v = V[i]; let o = [0, 0, 0];
+    for (let k = 0; k < 4; k++) {
+      const w = v.w[k]; if (!(w > 0)) continue;
+      const xj = body.joints[v.j[k]].bone >= 0 ? (v.s === 0 ? x.left : x.right) : x[v.j[k]];
+      o = add(o, scale(apply(xj, v.p), w));
+    }
+    const q = toView(o); P[i * 3] = q[0]; P[i * 3 + 1] = q[1]; P[i * 3 + 2] = q[2];
+  }
+  for (const b of body.batches) {
+    const ix = b.indices;
+    for (let t = 0; t < ix.length; t += 3) {
+      const a = ix[t] * 3, bb = ix[t + 1] * 3, c = ix[t + 2] * 3;
+      const e1 = [P[bb] - P[a], P[bb + 1] - P[a + 1], P[bb + 2] - P[a + 2]];
+      const e2 = [P[c] - P[a], P[c + 1] - P[a + 1], P[c + 2] - P[a + 2]];
+      const fn = cross(e1, e2);
+      for (const k of [a, bb, c]) { N[k] += fn[0]; N[k + 1] += fn[1]; N[k + 2] += fn[2]; }
+    }
+  }
+  gl.bindBuffer(gl.ARRAY_BUFFER, handBufs.p); gl.bufferData(gl.ARRAY_BUFFER, P, gl.DYNAMIC_DRAW);
+  gl.bindBuffer(gl.ARRAY_BUFFER, handBufs.n); gl.bufferData(gl.ARRAY_BUFFER, N, gl.DYNAMIC_DRAW);
+  jointPoints = body.fingers
+    .map(f => ({ key: jkey(f), seg: f.seg, finger: f.finger, side: f.side,
+      p: toView(apply(x[body.joints[f.joint].parent], body.joints[f.joint].pivot)) }));
+  offVertsMean = null;
+  {
+    let m = [0, 0, 0], c = 0;
+    for (let i = 0; i < nv; i++) if (V[i].s === 0) { m = add(m, [P[i * 3], P[i * 3 + 1], P[i * 3 + 2]]); c++; }
+    if (c) offVertsMean = scale(m, 1 / c);
+  }
+  handPosed = true;
+}
+function buildHandStatic() {
+  const V = body.verts, UV = new Float32Array(V.length * 2);
+  V.forEach((v, i) => { UV[i * 2] = v.uv[0]; UV[i * 2 + 1] = v.uv[1]; });
+  gl.bindBuffer(gl.ARRAY_BUFFER, handBufs.uv); gl.bufferData(gl.ARRAY_BUFFER, UV, gl.STATIC_DRAW);
+  // Each batch split by hand (side 1 right, 0 left), so the off hand can be drawn faded on its own.
+  handBufs.idx = [];
+  for (const b of body.batches)
+    for (const side of [1, 0]) {
+      const ix = [];
+      for (let t = 0; t < b.indices.length; t += 3) if (V[b.indices[t]].s === side) ix.push(b.indices[t], b.indices[t + 1], b.indices[t + 2]);
+      if (!ix.length) continue;
+      const e = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, e);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(ix), gl.STATIC_DRAW);
+      handBufs.idx.push({ e, count: ix.length, tex: body.texObjs[b.texture] || white, alpha: b.alpha, side });
+    }
+}
+function poseGun() {
+  if (!gun) { gunBufs.count = 0; return; }
+  const F = placed(placementArray()), k = placement.scale, a = gun.anchor;
+  const T = gun.tris, P = new Float32Array(T.length * 9), N = new Float32Array(T.length * 9), UV = new Float32Array(T.length * 6);
+  for (let t = 0; t < T.length; t++) {
+    const g = T[t];
+    const n = toViewDir(mulMV(F.m, [g[15], g[16], g[17]]));
+    for (let c = 0; c < 3; c++) {
+      const m = [(g[c * 3] - a[0]) * k, (g[c * 3 + 1] - a[1]) * k, (g[c * 3 + 2] - a[2]) * k];
+      const q = toView(apply(F, m));
+      P.set(q, t * 9 + c * 3); N.set(n, t * 9 + c * 3);
+      UV[t * 6 + c * 2] = g[9 + c * 2]; UV[t * 6 + c * 2 + 1] = g[10 + c * 2];
+    }
+  }
+  gl.bindBuffer(gl.ARRAY_BUFFER, gunBufs.p); gl.bufferData(gl.ARRAY_BUFFER, P, gl.DYNAMIC_DRAW);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gunBufs.n); gl.bufferData(gl.ARRAY_BUFFER, N, gl.DYNAMIC_DRAW);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gunBufs.uv); gl.bufferData(gl.ARRAY_BUFFER, UV, gl.STATIC_DRAW);
+  gunBufs.count = T.length * 3;
+}
+
+// ---------- camera ----------
+const cam = { yaw: -60, pitch: 15, dist: 420, target: [0, 0, 0] };
+function views(name) {
+  // In the gun's frame: the eye on that side of it ("front" looks at the muzzle).
+  const F = placed(placementArray()), col = i => toViewDir([F.m[0][i], F.m[1][i], F.m[2][i]]);
+  const d = { right: col(0), left: scale(col(0), -1), top: col(1), under: scale(col(1), -1), front: col(2),
+    back: scale(col(2), -1) }[name];
+  cam.pitch = Math.max(-89, Math.min(89, Math.asin(Math.max(-1, Math.min(1, d[1]))) / D2R));
+  // Straight above or below: keep the gun's forward pointing up the screen.
+  const h = Math.abs(d[1]) > 0.99 ? scale(col(2), d[1] > 0 ? -1 : 1) : d;
+  cam.yaw = Math.atan2(h[0], h[2]) / D2R;
+  draw();
+}
+function centre() { if (axes) cam.target = toView(placed(placementArray()).t); }
+function matrices() {
+  const w = canvas.width, h = canvas.height;
+  const cy = Math.cos(cam.yaw * D2R), sy = Math.sin(cam.yaw * D2R), cp = Math.cos(cam.pitch * D2R), sp = Math.sin(cam.pitch * D2R);
+  const back = [sy * cp, sp, cy * cp];  // from the target to the eye
+  const eye = add(cam.target, scale(back, cam.dist));
+  const z = back, xx = norm(cross([0, 1, 0], z)) || [1, 0, 0], y = cross(z, xx);
+  const view = [xx[0], y[0], z[0], 0, xx[1], y[1], z[1], 0, xx[2], y[2], z[2], 0,
+    -dot(xx, eye), -dot(y, eye), -dot(z, eye), 1];
+  const near = Math.max(1, cam.dist * 0.02), far = cam.dist * 20 + 2000, f = 1 / Math.tan(35 * D2R / 2), asp = w / h;
+  const proj = [f / asp, 0, 0, 0, 0, f, 0, 0, 0, 0, (far + near) / (near - far), -1, 0, 0, 2 * far * near / (near - far), 0];
+  const mvp = new Array(16);
+  for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) {
+    let s = 0; for (let k = 0; k < 4; k++) s += proj[k * 4 + r] * view[c * 4 + k]; mvp[c * 4 + r] = s;
+  }
+  return { mvp, nm: [1, 0, 0, 0, 1, 0, 0, 0, 1] };
+}
+function project(p, mvp) {
+  const x = mvp[0] * p[0] + mvp[4] * p[1] + mvp[8] * p[2] + mvp[12], y = mvp[1] * p[0] + mvp[5] * p[1] + mvp[9] * p[2] + mvp[13];
+  const w = mvp[3] * p[0] + mvp[7] * p[1] + mvp[11] * p[2] + mvp[15];
+  return w > 0 ? [(x / w * 0.5 + 0.5) * canvas.clientWidth, (0.5 - y / w * 0.5) * canvas.clientHeight] : null;
+}
+
+// ---------- drawing ----------
+function resetAttrs() { for (let i = 0; i < 8; i++) gl.disableVertexAttribArray(i); }
+function bindAttr(prog, name, b, size) {
+  const loc = gl.getAttribLocation(prog, name); if (loc < 0) return;
+  gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0);
+}
+function drawMesh(m, bufs, part, alpha, side) {
+  gl.useProgram(meshProg); resetAttrs();
+  gl.uniformMatrix4fv(gl.getUniformLocation(meshProg, 'mvp'), false, m.mvp);
+  gl.uniformMatrix3fv(gl.getUniformLocation(meshProg, 'nm'), false, m.nm);
+  gl.uniform1f(gl.getUniformLocation(meshProg, 'alpha'), alpha);
+  gl.uniform3fv(gl.getUniformLocation(meshProg, 'tint'), [1, 1, 1]);
+  bindAttr(meshProg, 'p', bufs.p, 3); bindAttr(meshProg, 'n', bufs.n, 3); bindAttr(meshProg, 'uv', bufs.uv, 2);
+  gl.activeTexture(gl.TEXTURE0); gl.uniform1i(gl.getUniformLocation(meshProg, 'tex'), 0);
+  if (part === 'hand') {
+    for (const b of handBufs.idx) {
+      if (b.side !== side) continue;
+      gl.uniform1f(gl.getUniformLocation(meshProg, 'cut'), b.alpha ? 0.5 : -1);
+      gl.bindTexture(gl.TEXTURE_2D, b.tex);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, b.e);
+      gl.drawElements(gl.TRIANGLES, b.count, gl.UNSIGNED_INT, 0);
+    }
+  } else {
+    gl.uniform1f(gl.getUniformLocation(meshProg, 'cut'), -1);
+    gl.bindTexture(gl.TEXTURE_2D, gun.texObj || white);
+    gl.drawArrays(gl.TRIANGLES, 0, bufs.count);
+  }
+}
+function drawLines(m, pts, cols, mode, size) {
+  gl.useProgram(lineProg); resetAttrs();
+  gl.uniformMatrix4fv(gl.getUniformLocation(lineProg, 'mvp'), false, m.mvp);
+  gl.uniform1f(gl.getUniformLocation(lineProg, 'ps'), size || 1);
+  gl.uniform1f(gl.getUniformLocation(lineProg, 'round'), mode === gl.POINTS ? 1 : 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, lineBuf.p); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(pts.flat()), gl.DYNAMIC_DRAW);
+  gl.bindBuffer(gl.ARRAY_BUFFER, lineBuf.c); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(cols.flat()), gl.DYNAMIC_DRAW);
+  bindAttr(lineProg, 'p', lineBuf.p, 3); bindAttr(lineProg, 'col', lineBuf.c, 3);
+  gl.drawArrays(mode, 0, pts.length);
+}
+function frameLines(F, len, dimmed) {
+  const o = toView(F.t), k = dimmed ? 0.45 : 1, pts = [], cols = [];
+  // The frame's columns: right, up, forward.
+  [[1, 0.3, 0.3], [0.3, 1, 0.3], [0.35, 0.55, 1]].forEach((c, i) => {
+    pts.push(o, toView(add(F.t, scale([F.m[0][i], F.m[1][i], F.m[2][i]], len))));
+    cols.push(scale(c, k), scale(c, k));
+  });
+  return [pts, cols];
+}
+let drawQueued = false;
+function draw() { if (!drawQueued) { drawQueued = true; requestAnimationFrame(render); } }
+function render() {
+  drawQueued = false;
+  const dpr = window.devicePixelRatio || 1, w = canvas.clientWidth * dpr | 0, h = canvas.clientHeight * dpr | 0;
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  gl.viewport(0, 0, w, h);
+  gl.clearColor(0.09, 0.1, 0.115, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  if (!body || !axes) return;
+  const m = matrices();
+  gl.enable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
+  const xray = $('xray').checked;
+  if (gun && $('showGun').checked) drawMesh(m, gunBufs, 'gun', 1);
+  if (xray) { gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); }
+  drawMesh(m, handBufs, 'hand', xray ? 0.45 : 1, 1);
+  if (state.off.on) drawMesh(m, handBufs, 'hand', xray ? 0.45 : 1, 0);
+  gl.depthMask(true); gl.disable(gl.BLEND);
+  // The off hand while this style is not in use: faded, so it can still be seen and posed.
+  if (!state.off.on) {
+    gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
+    drawMesh(m, handBufs, 'hand', 0.3, 0);
+    gl.depthMask(true); gl.disable(gl.BLEND);
+  }
+  gl.disable(gl.DEPTH_TEST);
+  if ($('showAxes').checked) {
+    const [p1, c1] = frameLines(placed(placementArray()), 60, false);
+    const [p2, c2] = frameLines(G0, 35, true);
+    drawLines(m, p1.concat(p2), c1.concat(c2), gl.LINES);
+  }
+  if (state && state.support) drawLines(m, [toView(apply(G0, supportNow()))], [[1, 0.85, 0.1]], gl.POINTS, 13 * (window.devicePixelRatio || 1));
+  if ($('showJoints').checked && jointPoints.length) {
+    drawLines(m, jointPoints.map(j => j.p), jointPoints.map(j => j.key === selected ? [1, 0.85, 0.2] : [0.85, 0.85, 0.95]),
+      gl.POINTS, 7 * (window.devicePixelRatio || 1));
+  }
+  drawRuler(m);
+}
+// The ruler: three scales through the gun frame's origin (its grip point), along its x (right), y (up) and z
+// (forward), in the view's (gun frame) units. A tick every centimetre, a longer one every 5, a label every 10
+// (or every 5 when zoomed in). Centimetres from the game's units per metre and world scale (dcvr.ini).
+function drawRuler(m) {
+  const tc = $('rulerText'), dpr = window.devicePixelRatio || 1;
+  const w = tc.clientWidth * dpr | 0, h = tc.clientHeight * dpr | 0;
+  if (tc.width !== w || tc.height !== h) { tc.width = w; tc.height = h; }
+  const ctx = tc.getContext('2d'); ctx.clearRect(0, 0, w, h);
+  if (!$('showRuler').checked || !packs || !G0) return;
+  const upm = packs.vr.units_per_metre / Math.max(0.1, packs.vr.world_scale), cm = upm / 100;
+  const long = gunSlot() !== 'pistol';
+  const axesDef = [   // axis, tick direction, from, to (cm), colour
+    [[1, 0, 0], [0, 1, 0], -20, 20, [1, 0.45, 0.45]],
+    [[0, 1, 0], [1, 0, 0], -25, 20, [0.45, 1, 0.45]],
+    [[0, 0, 1], [0, 1, 0], -20, long ? 80 : 30, [0.5, 0.65, 1]]];
+  const label = cam.dist < 260 ? 5 : 10;
+  const pts = [], cols = [], texts = [];
+  for (const [ax, tk, from, to, col] of axesDef) {
+    pts.push(scale(ax, from * cm), scale(ax, to * cm)); cols.push(col, col);
+    for (let c = from; c <= to; c++) {
+      const len = (c % 10 === 0 ? 1.5 : c % 5 === 0 ? 0.9 : 0.45) * cm;
+      const p = scale(ax, c * cm);
+      pts.push(p, add(p, scale(tk, len))); cols.push(col, col);
+      if (c !== 0 && c % label === 0) texts.push([add(p, scale(tk, len * 1.6)), c + ' cm', col]);
+    }
+  }
+  gl.disable(gl.DEPTH_TEST);
+  drawLines(m, pts, cols, gl.LINES);
+  ctx.font = `${11 * dpr}px "Segoe UI", sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  for (const [p, t, col] of texts) {
+    const sp = project(p, m.mvp); if (!sp) continue;
+    ctx.fillStyle = `rgb(${col.map(v => v * 255 | 0).join(',')})`;
+    ctx.fillText(t, sp[0] * dpr, sp[1] * dpr);
+  }
+  ctx.fillStyle = 'rgba(200,205,212,0.85)'; ctx.textAlign = 'right'; ctx.textBaseline = 'top';
+  ctx.textBaseline = 'bottom';
+  ctx.fillText(`ruler: ticks 1 cm (1 game unit = ${(1000 / upm).toFixed(2)} mm)`, w - 10 * dpr, h - 52 * dpr);
+}
+
+// ---------- mouse ----------
+let drag = null;
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+canvas.addEventListener('mousedown', e => {
+  drag = { x: e.clientX, y: e.clientY, pan: e.button === 2 || e.shiftKey, moved: false };
+  canvas.classList.add('dragging');
+});
+window.addEventListener('mouseup', e => {
+  canvas.classList.remove('dragging');
+  if (drag && !drag.moved && e.target === canvas) pick(e);
+  drag = null;
+});
+window.addEventListener('mousemove', e => {
+  if (!drag) return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+  if (Math.abs(dx) + Math.abs(dy) > 2) drag.moved = true;
+  drag.x = e.clientX; drag.y = e.clientY;
+  if (drag.pan) {
+    const k = cam.dist / canvas.clientHeight * 0.8;
+    const cy = Math.cos(cam.yaw * D2R), sy = Math.sin(cam.yaw * D2R), cp = Math.cos(cam.pitch * D2R), sp = Math.sin(cam.pitch * D2R);
+    const right = [cy, 0, -sy], up = [-sy * sp, cp, -cy * sp];
+    cam.target = add(cam.target, add(scale(right, -dx * k), scale(up, dy * k)));
+  } else {
+    cam.yaw -= dx * 0.4; cam.pitch = Math.max(-89, Math.min(89, cam.pitch + dy * 0.4));
+  }
+  draw();
+});
+canvas.addEventListener('wheel', e => {
+  e.preventDefault(); cam.dist = Math.max(20, Math.min(5000, cam.dist * Math.exp(e.deltaY * 0.001))); draw();
+}, { passive: false });
+function pick(e) {
+  const m = matrices(), r = canvas.getBoundingClientRect();
+  let best = null, bd = 14;
+  for (const j of jointPoints) {
+    const s = project(j.p, m.mvp); if (!s) continue;
+    const d = Math.hypot(s[0] - (e.clientX - r.left), s[1] - (e.clientY - r.top));
+    if (d < bd) { bd = d; best = j.key; }
+  }
+  if (best) select(best, true);
+}
+
+// ---------- panel ----------
+function row(parent, label, min, max, step, get, set, unit) {
+  const d = document.createElement('div'); d.className = 'row';
+  d.innerHTML = `<span class="name" title="${unit || ''}">${label}</span><input type="range"><input type="number">`;
+  const [rg, nb] = d.querySelectorAll('input');
+  rg.min = min; rg.max = max; rg.step = step; nb.step = step;
+  const show = () => { const v = get(); rg.value = v; nb.value = +v.toFixed(3); };
+  const commit = (v, record) => {
+    v = parseFloat(v); if (!isFinite(v)) return;
+    if (record) pushUndo();
+    set(v); d.show(); changed();
+  };
+  rg.addEventListener('pointerdown', () => pushUndo());
+  rg.addEventListener('input', () => commit(rg.value, false));
+  nb.addEventListener('change', () => commit(nb.value, true));
+  // Arrow keys on the slider: fine steps; Shift: ten times.
+  rg.addEventListener('keydown', e => {
+    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
+    e.preventDefault();
+    const s = step * (e.shiftKey ? 10 : 1) * (e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? -1 : 1);
+    commit(get() + s, true);
+  });
+  d.show = show; show(); parent.appendChild(d); return d;
+}
+let rowsShown = [];
+function buildPanel() {
+  rowsShown = [];
+  const hr = $('handRows'); hr.innerHTML = '';
+  HAND_KEYS.forEach(([k, hint, unit], i) => rowsShown.push(row(hr, k + (hint ? ' ' + hint : ''), i < 3 ? -150 : -180,
+    i < 3 ? 150 : 180, 0.1, () => state.hand[i], v => { state.hand[i] = v; }, unit === 'mm' ? 'game units (~1 mm)' : 'degrees')));
+  fingerPanel($('fingers'), 1);
+  fingerPanel($('offFingers'), 0);
+  const or = $('offRows'); or.innerHTML = '';
+  HAND_KEYS.forEach(([k, hint, unit], i) => rowsShown.push(row(or, k + (hint ? ' ' + hint : ''), i < 3 ? -400 : -180,
+    i < 3 ? 400 : 180, 0.1, () => state.off.hand[i], v => { state.off.hand[i] = v; }, unit === 'mm' ? 'game units (~1 mm)' : 'degrees')));
+  $('offOn').checked = state.off.on;
+  styleButtons();
+  const sr = $('supportRows'); sr.innerHTML = '';
+  ['x right', 'y up', 'z forward'].forEach((k, i) => rowsShown.push(row(sr, k, -500, 500, 0.5, () => state.support[i],
+    v => { state.support[i] = v; }, 'game units, gun frame')));
+  const tr = $('triggerRow'); tr.innerHTML = '';
+  const trow = row(tr, 'trigger', 0, 60, 0.5, () => state.trigger, v => { state.trigger = v; }, 'degrees per index joint');
+  rowsShown.push(trow);
+  // While the trigger slider is dragged, show a full pull so the change can be seen.
+  const trg = trow.querySelector('input[type=range]');
+  let before = null;
+  trg.addEventListener('pointerdown', () => { if (!$('pullCycle').checked) { before = previewPull; setPull(1); } });
+  trg.addEventListener('pointerup', () => { if (before !== null) { setPull(before); before = null; } });
+  placePanel();
+}
+function fingerPanel(fd, side) {
+  fd.innerHTML = '';
+  const groups = {};
+  for (const f of body.fingers) if (f.side === side) (groups[f.finger] = groups[f.finger] || []).push(f);
+  for (const name of FINGERS.concat(Object.keys(groups).filter(n => !FINGERS.includes(n)))) {
+    if (!groups[name]) continue;
+    const det = document.createElement('details'); det.className = 'finger'; det.open = true;
+    det.innerHTML = `<summary>${name}</summary>`;
+    const segs = groups[name].sort((a, b) => a.seg - b.seg);
+    const seen = new Set();
+    for (const f of segs) {
+      const key = jkey(f); if (seen.has(key)) continue; seen.add(key);
+      const s = document.createElement('div'); s.className = 'seg'; s.dataset.key = key;
+      const t = document.createElement('div'); t.className = 'title';
+      t.innerHTML = `<span>joint ${f.seg}${f.seg === 1 ? ' (knuckle)' : ''}</span><span>${key}</span>`;
+      t.onclick = () => select(key, false);
+      s.appendChild(t);
+      const v = () => state.joints[key] || (state.joints[key] = [f.default_bend, 0, 0]);
+      ['bend', 'spread', 'twist'].forEach((n, i) => rowsShown.push(row(s, n, -120, 150, 0.1, () => v()[i],
+        x => { v()[i] = x; }, 'degrees')));
+      s.addEventListener('focusin', () => select(key, false));
+      det.appendChild(s);
+    }
+    fd.appendChild(det);
+  }
+  const which = side ? 'right' : 'left';
+  if (!body.fingers.some(f => f.side === side)) fd.innerHTML = `<div class="note">This model&rsquo;s ${which} hand has no finger joints: only the hand can be placed.</div>`;
+  if (!body.verts.some(v => v.s === side)) fd.innerHTML += `<div class="note">No vertices follow her ${which} hand in this model (an arm cannon?).</div>`;
+}
+function placePanel() {
+  const pr = $('placeRows'); pr.innerHTML = '';
+  if (gun) PLACE_KEYS.forEach((k, i) => rowsShown.push(row(pr, k, i < 3 ? -150 : -180, i < 3 ? 150 : 180, 0.1,
+    () => placement[k], v => { placement[k] = v; }, i < 3 ? 'game units' : 'degrees')));
+  if (gun) {
+    const s0 = gunScaleLoaded = gunScaleLoaded || placement.scale || 100;
+    const sr = row(pr, 'size', +(s0 * 0.25).toFixed(1), +(s0 * 2).toFixed(1), 0.1, () => placement.scale,
+      v => { placement.scale = Math.max(0.1, v); }, 'game units: the length the gun model is drawn at');
+    const nm = sr.querySelector('.name');
+    const show = sr.show; sr.show = () => { show(); nm.textContent = 'size ' + Math.round(placement.scale / s0 * 100) + '%'; };
+    sr.show(); rowsShown.push(sr);
+    const b = document.createElement('div'); b.className = 'buttons';
+    b.innerHTML = '<button class="small" id="sizeBack">Size as loaded</button>';
+    pr.appendChild(b);
+    $('sizeBack').onclick = () => { pushUndo(); placement.scale = s0; refreshRows(); changed(); };
+  }
+  else pr.innerHTML = '<div class="note">The game\'s own gun: no placement to set.</div>';
+  supportInfo();
+  $('savePlacement').disabled = !gun;
+}
+function refreshRows() { rowsShown.forEach(r => r.show()); if (state) $('offOn').checked = state.off.on; supportInfo(); }
+const fmtM = v => v.map(x => (Math.abs(x) < 0.0005 ? 0 : x).toFixed(3)).join(' ');
+function supportInfo() {
+  if (!state || !packs) return;
+  const now = toCtrl(supportNow()), ini = packs.vr.support[gunSlot()];
+  $('supportInfo').textContent = `For dcvr.ini: ${fmtM(now)} m` + (ini ? ` (now ${fmtM(ini)})` : '') +
+    ` -- fp_gun_pitch ${packs.vr.fp_gun_pitch}, world_scale ${packs.vr.world_scale}`;
+}
+function select(key, scroll) {
+  selected = key;
+  document.querySelectorAll('.seg').forEach(s => s.classList.toggle('active', s.dataset.key === key));
+  if (scroll) { const s = document.querySelector(`.seg[data-key="${key}"]`); if (s) s.scrollIntoView({ block: 'nearest' }); }
+  draw();
+}
+function snapshot() { return JSON.stringify({ state, placement }); }
+function pushUndo() { undo.push(snapshot()); if (undo.length > 300) undo.shift(); redo.length = 0; }
+function restore(s) { const o = JSON.parse(s); state = o.state; placement = o.placement; refreshRows(); styleButtons(); changed(); }
+function changed() {
+  poseGun(); poseHand(); draw();
+  const dirty = canon() !== saved, pdirty = gun && JSON.stringify(placement) !== placementSaved;
+  $('dirty').textContent = (dirty ? '* grip not saved' : '') + (dirty && pdirty ? ', ' : '') + (pdirty ? '* placement not saved' : '');
+}
+function defaults() {
+  const j = {};
+  for (const f of body.fingers) j[jkey(f)] = [+f.default_bend.toFixed(1), 0, 0];
+  const ini = packs.vr.support[gunSlot()];
+  const first = styles()[0][0], sd = styleDefault(first);
+  return { reference: placementArray(), hand: [0, 0, 0, 0, 0, 0], trigger: 15, joints: Object.assign(j, sd.joints),
+    styles: {}, style: first, off: { on: sd.on, hand: sd.hand },
+    support: ini && first === '' ? fromCtrl(ini).map(v => +v.toFixed(1)) : sd.support };
+}
+
+// ---------- server ----------
+async function api(path, data) {
+  const r = await fetch(path, data ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) } : {});
+  const j = await r.json(); if (!r.ok) throw new Error(j.error || r.statusText); return j;
+}
+async function loadBody(name) {
+  status('Loading ' + name + '...');
+  const b = await api('/api/body?pack=' + encodeURIComponent(name));
+  b.texObjs = await Promise.all(b.textures.map(async t => texture(await loadImage(t))));
+  body = b; buildHandStatic();
+}
+async function loadGun(slot, name) {
+  if (!name) { gun = null; placement = null; return; }
+  const g = await api(`/api/gun?slot=${slot}&pack=${encodeURIComponent(name)}`);
+  g.texObj = texture(await loadImage(g.texture));
+  gun = g; placement = g.placement; placementSaved = JSON.stringify(placement); gunScaleLoaded = placement.scale || 100;
+}
+async function loadGrip() {
+  const r = await api(`/api/grip?body=${encodeURIComponent($('body').value)}&section=${encodeURIComponent(section())}`);
+  const d = defaults();
+  if (r.grip) {
+    state = { reference: r.grip.reference || d.reference, hand: r.grip.hand, trigger: r.grip.trigger, joints: d.joints,
+      styles: {}, style: d.style, off: d.off, support: d.support };
+    for (const k in r.grip.joints) if (!k.startsWith('off_')) state.joints[k] = r.grip.joints[k];
+    // Each style read; the pistol's old unnamed off hand becomes its Teacup.
+    const got = r.grip.styles || {};
+    if (gunSlot() === 'pistol' && got[''] && !got.teacup) got.teacup = got[''];
+    for (const [name] of styles()) {
+      const g = got[name], sd = styleDefault(name);
+      if (!g || !g.off_hand) continue;
+      state.styles[name] = { on: !!g.off_hand, hand: g.off_hand || sd.hand, support: g.support || sd.support,
+        joints: Object.assign(sd.joints, g.joints) };
+    }
+    const firstOn = styles().find(([n]) => state.styles[n] && state.styles[n].on);
+    unstash(firstOn ? firstOn[0] : d.style);
+    status(`Loaded [${section()}] from ${$('body').value}\\grip.ini`, 'ok');
+  } else {
+    state = d;
+    status(`No grip for [${section()}] yet: starting from the game's own holding pose.`, 'warn');
+  }
+  saved = canon();
+  undo.length = 0; redo.length = 0;
+}
+async function loadAll(keepCamera) {
+  try {
+    axes = packs.axes[gunSlot()];
+    if (!axes) {
+      body = null; draw();
+      status(`No ${SLOT_TITLE[gunSlot()].toLowerCase()} frame yet: in the game, have her draw it once (first person with ` +
+        'tracked arms, or with a pack for it), then Reload this page.', 'warn');
+      return;
+    }
+    G0 = gunFrame0();
+    if (!body || body.name !== $('body').value) { await loadBody($('body').value); body.name = $('body').value; }
+    if ((gun && gun.name) !== ($('gun').value || null)) { await loadGun(gunSlot(), gunPack()); if (gun) gun.name = $('gun').value; }
+    await loadGrip();
+    buildPanel(); changed();
+    if (!keepCamera) { centre(); views('right'); }
+    $('info').textContent = `Gun frame from ${axes.source}. Grip file: mods\\player\\regina\\${$('body').value}\\grip.ini [${section()}]`;
+  } catch (e) { status('Could not load: ' + e.message, 'err'); }
+}
+async function saveGrip() {
+  if (!axes || !body) { status('Nothing to save: this gun has no frame yet.', 'warn'); return; }
+  try {
+    stash();
+    const right = {}; for (const k in state.joints) if (!k.startsWith('off_')) right[k] = state.joints[k];
+    const st = styles().map(([name]) => state.styles[name]).map((x, i) => ({ name: styles()[i][0],
+      off_hand: x && x.on ? x.hand : null, support: x ? x.support : null, joints: x && x.on ? x.joints : {} }));
+    const r = await api('/api/grip', { body: $('body').value, section: section(), reference: state.reference,
+      hand: state.hand, trigger: state.trigger, joints: right, styles: st });
+    saved = canon(); changed(); styleButtons();
+    status('Saved ' + r.saved + ' [' + section() + ']' + ' at ' + new Date().toLocaleTimeString(), 'ok');
+  } catch (e) { status('Save failed: ' + e.message, 'err'); }
+}
+async function savePlacement() {
+  if (!gun) return;
+  try {
+    const r = await api('/api/placement', { slot: gunSlot(), gun: gunPack(), placement });
+    placementSaved = JSON.stringify(placement); changed();
+    status('Saved ' + r.saved + ' at ' + new Date().toLocaleTimeString(), 'ok');
+  } catch (e) { status('Save failed: ' + e.message, 'err'); }
+}
+async function saveSupport() {
+  if (!axes || !body) return;
+  try {
+    const v = toCtrl(supportNow()).map(x => +x.toFixed(3));
+    const r = await api('/api/support', { slot: gunSlot(), support: v });
+    packs.vr.support[gunSlot()] = v; supportInfo();
+    status('Saved ' + r.saved + ' at ' + new Date().toLocaleTimeString() + ' (the game reads it when it starts)', 'ok');
+  } catch (e) { status('Save failed: ' + e.message, 'err'); }
+}
+function confirmLeave() {
+  return canon() === saved || confirm('The grip has changes that are not saved. Drop them?');
+}
+
+$('save').onclick = saveGrip;
+$('savePlacement').onclick = savePlacement;
+$('reload').onclick = () => { if (confirmLeave()) loadAll(true); };
+$('undo').onclick = () => { if (undo.length) { redo.push(snapshot()); restore(undo.pop()); } };
+$('redo').onclick = () => { if (redo.length) { undo.push(snapshot()); restore(redo.pop()); } };
+// Trigger preview: not part of the grip, not in undo.
+function setPull(v) {
+  previewPull = Math.min(1, Math.max(0, v));
+  $('pullRange').value = Math.round(previewPull * 100); $('pullNum').value = Math.round(previewPull * 100);
+  if (body) { poseHand(); draw(); }
+}
+$('pullRange').addEventListener('input', () => setPull($('pullRange').value / 100));
+$('pullNum').addEventListener('change', () => setPull((parseFloat($('pullNum').value) || 0) / 100));
+let pullHeld = false, pullCycle = null;
+$('pullHold').addEventListener('pointerdown', () => { pullHeld = true; setPull(1); });
+for (const ev of ['pointerup', 'pointerleave', 'pointercancel'])
+  $('pullHold').addEventListener(ev, () => { if (pullHeld) { pullHeld = false; setPull(0); } });
+$('pullCycle').addEventListener('change', () => {
+  if (pullCycle) { cancelAnimationFrame(pullCycle); pullCycle = null; setPull(0); }
+  if (!$('pullCycle').checked) return;
+  const t0 = performance.now();
+  const step = t => { setPull(0.5 - 0.5 * Math.cos((t - t0) / 1600 * 2 * Math.PI)); pullCycle = requestAnimationFrame(step); };
+  pullCycle = requestAnimationFrame(step);
+});
+$('saveSupport').onclick = saveSupport;
+$('offOn').onchange = () => { pushUndo(); state.off.on = $('offOn').checked; changed(); };
+$('resetOff').onclick = () => { pushUndo(); state.off.hand = offDefault(); refreshRows(); changed(); };
+$('copyFingers').onclick = () => {
+  pushUndo();
+  for (const k in state.joints) if (!k.startsWith('off_') && ('off_' + k) in state.joints) state.joints['off_' + k] = state.joints[k].slice();
+  refreshRows(); changed();
+};
+// The support spot at the off hand's palm: its knuckles' middle (or its vertices' without finger joints).
+$('snapSupport').onclick = () => {
+  const k = jointPoints.filter(j => j.side === 0 && j.seg === 1 && j.finger !== 'thumb');
+  const p = k.length ? scale(k.reduce((a, j) => add(a, j.p), [0, 0, 0]), 1 / k.length) : offVertsMean;
+  if (!p) { status('This model has no off hand to snap to.', 'warn'); return; }
+  pushUndo();
+  state.support = apply(invRigid(ride()), p).map(v => +v.toFixed(1));
+  refreshRows(); changed();
+};
+// Euler(tilt, yaw, roll) back from a rotation (columns right, up, forward), as euler() builds it.
+function eulerOf(R) {
+  const f = [R[0][2], R[1][2], R[2][2]], r = [R[0][0], R[1][0], R[2][0]], u = [R[0][1], R[1][1], R[2][1]];
+  const yaw = Math.asin(Math.max(-1, Math.min(1, -f[0])));
+  return [Math.atan2(f[1], f[2]) / D2R, yaw / D2R, Math.atan2(u[0], r[0]) / D2R];
+}
+function rigidOf(x) { const e = eulerOf(x.m); return [x.t[0], x.t[1], x.t[2], e[0], e[1], e[2]]; }
+const round3 = a => a.map(v => +v.toFixed(3));
+// The hand back where the game's hand is (on the controller in first person) and the gun moved instead, the
+// two keeping how they meet: placement p' = L(reference) H^-1 (hand 0, reference p'); the off hand and the
+// support spot kept on the gun: Q' = L(p') L(reference)^-1 Q.
+$('fitGun').onclick = () => {
+  if (!gun) { status('The game’s own gun has no placement to move: pose the hand, or use a gun pack.', 'warn'); return; }
+  const h = state.hand, H = { m: euler(h[3], h[4], h[5]), t: [h[0], h[1], h[2]] };
+  const Pn = compose(local(state.reference), invRigid(H));
+  const e = eulerOf(Pn.m);
+  const p = [Pn.t[1], Pn.t[2], Pn.t[0], e[0], e[1], e[2]];   // up forward side tilt yaw roll
+  const keep = compose(local(p), invRigid(local(state.reference)));
+  pushUndo();
+  stash();
+  for (const name in state.styles) {
+    const st = state.styles[name], o = st.hand;
+    st.hand = round3(rigidOf(compose(keep, { m: euler(o[3], o[4], o[5]), t: [o[0], o[1], o[2]] })));
+    st.support = round3(apply(keep, st.support));
+  }
+  unstash(state.style);
+  PLACE_KEYS.forEach((k, i) => { placement[k] = +p[i].toFixed(3); });
+  state.reference = placementArray(); state.hand = [0, 0, 0, 0, 0, 0];
+  refreshRows(); changed();
+  status('The gun moved to the hand: save the grip and Save for all models (pack.ini) to keep both.', 'warn');
+};
+$('resetHand').onclick = () => { pushUndo(); state.hand = [0, 0, 0, 0, 0, 0]; refreshRows(); changed(); };
+$('resetFingers').onclick = () => {
+  pushUndo(); const d = defaults().joints;
+  for (const k in d) if (!k.startsWith('off_')) state.joints[k] = d[k];
+  refreshRows(); changed();
+};
+$('mirrorOff').onclick = () => { pushUndo(); for (const k in state.joints) { state.joints[k][1] = 0; state.joints[k][2] = 0; } refreshRows(); changed(); };
+let lastBody = '', lastGun = '';
+$('body').onchange = () => { if (!confirmLeave()) { $('body').value = lastBody; return; } lastBody = $('body').value; loadAll(true); };
+$('gun').onchange = () => { if (!confirmLeave()) { $('gun').value = lastGun; return; } lastGun = $('gun').value; loadAll(true); };
+document.querySelectorAll('#overlay button').forEach(b => b.onclick = () => views(b.dataset.view));
+['xray', 'showGun', 'showAxes', 'showJoints', 'showRuler'].forEach(id => $(id).onchange = draw);
+window.addEventListener('resize', draw);
+window.addEventListener('keydown', e => {
+  if (!(e.ctrlKey || e.metaKey)) return;
+  const k = e.key.toLowerCase();
+  if (k === 's') { e.preventDefault(); saveGrip(); }
+  else if (k === 'z' && !e.shiftKey) { e.preventDefault(); $('undo').click(); }
+  else if (k === 'y' || (k === 'z' && e.shiftKey)) { e.preventDefault(); $('redo').click(); }
+});
+window.addEventListener('beforeunload', e => { if (state && canon() !== saved) { e.preventDefault(); e.returnValue = ''; } });
+
+(async () => {
+  try {
+    packs = await api('/api/packs');
+    if (!packs.bodies.length) { status('No Regina packs with a body.bin in ' + packs.game + '\\mods\\player\\regina.', 'err'); return; }
+    $('body').innerHTML = packs.bodies.map(b => `<option>${b}</option>`).join('');
+    $('gun').innerHTML = ['pistol', 'shotgun', 'grenade_gun'].map(sl => `<optgroup label="${SLOT_TITLE[sl]}">` +
+      (packs.guns[sl] || []).map(g => `<option value="${sl}|${g}">${g}</option>`).join('') +
+      `<option value="${sl}|">the game's own ${SLOT_TITLE[sl].toLowerCase()}${packs.axes[sl] ? '' : ' (not seen yet)'}</option></optgroup>`).join('');
+    if (packs.bodies.includes(packs.chosen.regina)) $('body').value = packs.chosen.regina;
+    if ((packs.guns.pistol || []).includes(packs.chosen.pistol)) $('gun').value = 'pistol|' + packs.chosen.pistol;
+    lastBody = $('body').value; lastGun = $('gun').value;
+    await loadAll(false);
+  } catch (e) { status('Could not reach the tool: ' + e.message, 'err'); }
+})();
+</script>
+</body>
+</html>

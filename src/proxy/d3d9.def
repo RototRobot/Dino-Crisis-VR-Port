@@ -1,0 +1,16 @@
+LIBRARY d3d9
+EXPORTS
+    Direct3DCreate9
+    Direct3DCreate9Ex = Direct3DCreate9Ex_stub
+    D3DPERF_BeginEvent = D3DPERF_BeginEvent_stub
+    D3DPERF_EndEvent = D3DPERF_EndEvent_stub
+    D3DPERF_GetStatus = D3DPERF_GetStatus_stub
+    D3DPERF_QueryRepeatFrame = D3DPERF_QueryRepeatFrame_stub
+    D3DPERF_SetMarker = D3DPERF_SetMarker_stub
+    D3DPERF_SetOptions = D3DPERF_SetOptions_stub
+    D3DPERF_SetRegion = D3DPERF_SetRegion_stub
+    DebugSetLevel = DebugSetLevel_stub
+    DebugSetMute = DebugSetMute_stub
+    Direct3DShaderValidatorCreate9 = Direct3DShaderValidatorCreate9_stub
+    PSGPError = PSGPError_stub
+    PSGPSampleTexture = PSGPSampleTexture_stub
