@@ -236,7 +236,16 @@ namespace dcvr
         for (int i = 0; i < 2; ++i)
         {
             const vr::EVREye e = i == 0 ? vr::Eye_Left : vr::Eye_Right;
-            g_system->GetProjectionRaw(e, &g_tan[i][0], &g_tan[i][1], &g_tan[i][2], &g_tan[i][3]);
+            float rawTop = 0.0f, rawBottom = 0.0f;
+            g_system->GetProjectionRaw(e, &g_tan[i][0], &g_tan[i][1], &rawTop, &rawBottom);
+            // Step 191 (0.0.1 Preview, a Quest user: a fisheye / warped view; the TRL mod's Quest 3 fix, 2026-10-05):
+            // OpenVR's raw "bottom" is the tangent to the UPPER edge and "top" to the lower one (Valve's
+            // ComposeProjection). Every mapping here works in the game's y-down view as (y - tan[2]) / (tan[3] -
+            // tan[2]), so tan[2] must be the upper edge in y-down (-rawBottom) and tan[3] the lower (-rawTop). Equal
+            // on a symmetric headset (G2: -1.050 / 1.056, a 0.3 degree error); Quest headsets are strongly
+            // asymmetric, which put the picture several degrees off in pitch, swimming as the head moved.
+            g_tan[i][2] = -rawBottom;
+            g_tan[i][3] = -rawTop;
             g_eyeToHead[i] = From34(g_system->GetEyeToHeadTransform(e));
         }
         char model[128] = {};
@@ -247,7 +256,7 @@ namespace dcvr
             (g_eyeToHead[1].t[0] - g_eyeToHead[0].t[0]) * 1000.0f);
         for (int i = 0; i < 2; ++i)
         {
-            Log("vr: %s eye tangents l=%.4f r=%.4f t=%.4f b=%.4f", i == 0 ? "left " : "right", g_tan[i][0],
+            Log("vr: %s eye tangents l=%.4f r=%.4f up=%.4f down=%.4f (y down)", i == 0 ? "left " : "right", g_tan[i][0],
                 g_tan[i][1], g_tan[i][2], g_tan[i][3]);
             // Eye-to-head (step 64: stereo felt crossed on another headset): a
             // non-identity rotation means angled displays.
