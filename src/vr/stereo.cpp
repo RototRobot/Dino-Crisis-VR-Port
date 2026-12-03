@@ -42,6 +42,23 @@ namespace dcvr
     namespace
     {
         bool g_videoThisFrame = false;  // step 171: a video frame went to the eyes this frame
+        // Step 187 (user: frame drops in a 30 fps game): draw-thread time per frame, QPC ticks -- the eyes' draws
+        // (CPU re-projection and the two eye passes; held draws included), the held draws at the frame's end,
+        // the overlays (post process, menu, hands), the VR submit and its wait.
+        long long g_qEyes = 0, g_qFlush = 0, g_qOverlay = 0, g_qSubmit = 0;
+        unsigned g_nEyeDraws = 0;
+        struct QTimer
+        {
+            long long& acc;
+            LARGE_INTEGER s;
+            explicit QTimer(long long& a) : acc(a) { QueryPerformanceCounter(&s); }
+            ~QTimer()
+            {
+                LARGE_INTEGER e;
+                QueryPerformanceCounter(&e);
+                acc += e.QuadPart - s.QuadPart;
+            }
+        };
     }
 
     namespace
@@ -579,6 +596,12 @@ namespace dcvr
         thread_local std::vector<TlVertex> g_modelEye;
         std::vector<ModelVertex> g_modelVerts;
 
+        // Step 189 (slow frames: the held draws averaged 10.7 ms, most of it her 47k-vertex model projected per triangle
+        // corner, ~250k corners, for each eye): a vertex shared by triangles is projected once per eye per pose.
+        uint32_t g_modelCacheGen = 1;
+        std::vector<float> g_modelQ[2];
+        std::vector<uint32_t> g_modelStamp[2];
+
         void DrawModelEyes(IDirect3DDevice9* device, IDirect3DTexture9* tex, const std::vector<ModelVertex>& verts,
                            D3DTEXTUREFILTERTYPE filter, bool alphaTest)
         {
@@ -642,9 +665,30 @@ namespace dcvr
                     for (int c = 0; c < 3 && !bad; ++c)
                     {
                         const ModelVertex& m = verts[t + c];
-                        const float p[3] = {m.p[0], m.p[1], m.p[2] - pull};
                         float q[3];
-                        VrHeadCameraToEye(eye, p, q);
+                        if (m.id != 0xFFFFFFFFu && !t_replay.active)
+                        {
+                            if (m.id >= g_modelStamp[eye].size())
+                            {
+                                g_modelStamp[eye].resize(m.id + 1024, 0);
+                                g_modelQ[eye].resize((size_t)(m.id + 1024) * 3);
+                            }
+                            float* cq = &g_modelQ[eye][(size_t)m.id * 3];
+                            if (g_modelStamp[eye][m.id] != g_modelCacheGen)
+                            {
+                                const float p[3] = {m.p[0], m.p[1], m.p[2] - pull};
+                                VrHeadCameraToEye(eye, p, cq);
+                                g_modelStamp[eye][m.id] = g_modelCacheGen;
+                            }
+                            q[0] = cq[0];
+                            q[1] = cq[1];
+                            q[2] = cq[2];
+                        }
+                        else
+                        {
+                            const float p[3] = {m.p[0], m.p[1], m.p[2] - pull};
+                            VrHeadCameraToEye(eye, p, q);
+                        }
                         if (q[2] < nearZ || (winCut && wp[0] * q[0] + wp[1] * q[1] + wp[2] * q[2] + wp[3] < 0.0f))
                         {
                             bad = true;
@@ -758,16 +802,28 @@ namespace dcvr
                     m.u = g.uv[c][0];
                     m.v = g.uv[c][1];
                     m.colour = colour;
+                    m.id = 0xFFFFFFFFu;  // step 190: the buffer is reused -- no body vertex number left over (gun went missing)
                 }
             }
             DrawModelEyes(device, tex, g_modelVerts, D3DTEXF_POINT, false);  // flat colours per face
             DCVR_LOG_FIRST(1, "stereo: gun model drawn, %u triangles", n);
         }
 
-        void DrawBodyModel(IDirect3DDevice9* device)
+        // Step 190 (user: "move the custom models and soft body to their own thread"): her model's build (skinning,
+        // soft parts, hair, lighting: BodyModelBuild) runs on a worker thread from the eye frame's start (the pose is
+        // latched then), alongside the game's draws; DrawBodyModel only waits for it. [vr] body_thread 0: inline.
+        struct BodyArgs
         {
-            if (!BodyModelOn() || !BodyModelPosed())
-                return;
+            float fingers[2][3];
+            float angles[2][5][3];
+            bool real[2];
+            const GripPose* grip;
+            float pull;
+            bool off;
+        };
+
+        void GatherBody(BodyArgs& A)
+        {
             // Fingers: the controllers in first person, resting elsewhere; the gun hand
             // closes on what it holds, the trigger finger follows the trigger.
             const bool tracked = HeadCameraFirstPerson() && g_config.fpTrackHands;
@@ -839,9 +895,88 @@ namespace dcvr
                 const int physOfSide[2] = {swap ? 1 : 0, swap ? 0 : 1};
                 BodyTouchHands(physOfSide, tracked, !tracked && ControllerHandsShown());
             }
-            BodyModelBuild(fingers, angles, real, grip, grip && !real[1], pull, off);
+            memcpy(A.fingers, fingers, sizeof(fingers));
+            memcpy(A.angles, angles, sizeof(angles));
+            A.real[0] = real[0];
+            A.real[1] = real[1];
+            A.grip = grip;
+            A.pull = pull;
+            A.off = off;
+        }
+
+        void RunBodyBuild(const BodyArgs& A)
+        {
+            BodyModelBuild(A.fingers, A.angles, A.real, A.grip, A.grip && !A.real[1], A.pull, A.off);
+        }
+
+        HANDLE g_bodyGo = nullptr, g_bodyDone = nullptr;
+        BodyArgs g_bodyArgs;
+        bool g_bodyPending = false;
+
+        DWORD WINAPI BodyWorker(LPVOID)
+        {
+            for (;;)
+            {
+                WaitForSingleObject(g_bodyGo, INFINITE);
+                RunBodyBuild(g_bodyArgs);
+                SetEvent(g_bodyDone);
+            }
+        }
+
+        // Draw thread, before a latch: a build never collected (no model drawn that frame) must not run on while
+        // the pose it reads is replaced.
+        void JoinBodyBuild()
+        {
+            if (g_bodyPending)
+            {
+                WaitForSingleObject(g_bodyDone, 200);
+                g_bodyPending = false;
+            }
+        }
+
+        // Draw thread, right after the latch.
+        void StartBodyBuild()
+        {
+            if (!g_config.bodyThread || g_bodyPending || !StereoVr() || !BodyModelOn() || !BodyModelPosed())
+                return;
+            if (!g_bodyGo)
+            {
+                g_bodyGo = CreateEventA(nullptr, FALSE, FALSE, nullptr);
+                g_bodyDone = CreateEventA(nullptr, FALSE, FALSE, nullptr);
+                HANDLE th = g_bodyGo && g_bodyDone ? CreateThread(nullptr, 0, BodyWorker, nullptr, 0, nullptr) : nullptr;
+                if (!th)
+                {
+                    Log("stereo: no worker thread for her model; built on the draw thread");
+                    g_config.bodyThread = 0;
+                    return;
+                }
+                CloseHandle(th);
+                Log("stereo: her model is built on its own thread");
+            }
+            GatherBody(g_bodyArgs);
+            g_bodyPending = true;
+            SetEvent(g_bodyGo);
+        }
+
+        void DrawBodyModel(IDirect3DDevice9* device)
+        {
+            if (!BodyModelOn() || !BodyModelPosed())
+                return;
+            if (g_bodyPending)
+            {
+                if (WaitForSingleObject(g_bodyDone, 200) != WAIT_OBJECT_0)
+                    DCVR_LOG_FIRST(5, "stereo: her model's build took over 200 ms");
+                g_bodyPending = false;
+            }
+            else
+            {
+                BodyArgs A;
+                GatherBody(A);
+                RunBodyBuild(A);
+            }
             IDirect3DTexture9* tex = nullptr;
             bool alpha = false;
+            ++g_modelCacheGen;  // step 189: a new pose -- the shared projections start again
             for (int i = 0; i < BodyModelBatches(); ++i)
                 if (BodyModelBatch(i, device, g_modelVerts, &tex, &alpha))
                     DrawModelEyes(device, tex, g_modelVerts, D3DTEXF_LINEAR, alpha);
@@ -1141,7 +1276,10 @@ namespace dcvr
             ProblemsEndFrame(g_uiDrawsThisFrame, g_uiVertsThisFrame);
             g_uiDrawsThisFrame = 0;
             g_uiVertsThisFrame = 0;
-            FlushDeferred(device);
+            {
+                QTimer qt(g_qFlush);
+                FlushDeferred(device);
+            }
             if (ReplayThreaded())
             {
                 // 90 Hz: the eye thread draws and submits; this frame's recording is handed over.
@@ -1149,6 +1287,7 @@ namespace dcvr
                 ReplayPublish(device);
                 return;
             }
+            QTimer* qOverlay = new QTimer(g_qOverlay);
             if (g_nowEye)
             {
                 PostProcessEye(device, g_nowEye, g_nowW, g_nowH);
@@ -1162,18 +1301,22 @@ namespace dcvr
                 GunSetupTick();
                 ScreenshotOnEyeFrame(device, g_nowEye, g_nowW, g_nowH);
             }
+            delete qOverlay;
             ++g_eyeFrameNo;
             D3DSURFACE_DESC eyeDesc = {};
-            if (g_nowEye)
             {
-                g_nowEye->GetDesc(&eyeDesc);
-                VrMirrorCapture(g_nowEye);
-                if (ReplayTakeNeedWait())
-                    VrSubmitWait();  // the eye thread submitted last: one wait between submits
-                VrSubmitEye(g_nowEye);
+                QTimer qs(g_qSubmit);
+                if (g_nowEye)
+                {
+                    g_nowEye->GetDesc(&eyeDesc);
+                    VrMirrorCapture(g_nowEye);
+                    if (ReplayTakeNeedWait())
+                        VrSubmitWait();  // the eye thread submitted last: one wait between submits
+                    VrSubmitEye(g_nowEye);
+                }
+                g_nowEye = nullptr;
+                VrSubmitWait();
             }
-            g_nowEye = nullptr;
-            VrSubmitWait();
             // 90 Hz: stage 1 draws the frame once more into a target never submitted; stage 2 may hand
             // the eyes to the eye thread.
             ReplaySetDrawers(ReplayEyes, ReplayModel, ReplayOverlays);
@@ -1201,7 +1344,9 @@ namespace dcvr
                     if (!switched)
                         DCVR_LOG_FIRST(3, "stereo: eye frame ended by Presents (no render-target switch)");
                     EndEyeFrameNow(device);
+                    JoinBodyBuild();    // step 190
                     HeadCameraLatch();  // this frame's head pose, from the scene thread
+                    StartBodyBuild();   // step 190: her model built alongside the game's draws
                     RecordFlat(g_eyeFrameNo, "-- eye frame starts; scene builds since the last latch: %d",
                                HeadCameraBuildsAtLatch());
                 }
@@ -1425,7 +1570,42 @@ namespace dcvr
                     }
                     g_marks[g_nextMark++ % 16] = {mx / n, my / n, g_eyeFrameNo};
                 }
-                if (type == D3DPT_TRIANGLELIST && n <= 18)
+                // Step 181 (captures 50833, 56971: the "Save complete" banner and the overwrite question white
+                // again): a darkened panel is invert / add / invert over one rectangle; the first two passes come
+                // from the sprite handler (2D), the last from the polygon handler -- and as an invert pass it was
+                // taken for a shadow and laid in the room as a decal. A flat pass over exactly the rectangle of
+                // an invert pass the sprite handler drew this frame is that panel's: it stays 2D.
+                bool panelPass = false;
+                if (allFlatOrig && n >= 3)
+                {
+                    struct Rect
+                    {
+                        float x0, y0, x1, y1;
+                        unsigned frame;
+                    };
+                    static Rect s_panels[16];
+                    static unsigned s_nextPanel = 0;
+                    Rect r = {1e30f, 1e30f, -1e30f, -1e30f, g_eyeFrameNo};
+                    for (UINT i = 0; i < n; ++i)
+                    {
+                        r.x0 = s_fixed[i].x < r.x0 ? s_fixed[i].x : r.x0;
+                        r.y0 = s_fixed[i].y < r.y0 ? s_fixed[i].y : r.y0;
+                        r.x1 = s_fixed[i].x > r.x1 ? s_fixed[i].x : r.x1;
+                        r.y1 = s_fixed[i].y > r.y1 ? s_fixed[i].y : r.y1;
+                    }
+                    const bool sized = r.x1 - r.x0 > 16.0f * view.scaleX && r.y1 - r.y0 > 8.0f * view.scaleX;
+                    if (flatKind == 1 && multiplyPass && sized)
+                        s_panels[s_nextPanel++ % 16] = r;
+                    else if (flatKind != 1 && sized)
+                        for (const Rect& q : s_panels)
+                            if (q.frame == g_eyeFrameNo && fabsf(q.x0 - r.x0) < 2.0f && fabsf(q.y0 - r.y0) < 2.0f &&
+                                fabsf(q.x1 - r.x1) < 2.0f && fabsf(q.y1 - r.y1) < 2.0f)
+                            {
+                                panelPass = true;
+                                DCVR_LOG_FIRST(3, "stereo: a panel's last pass (handler %d) kept 2D with its first", flatKind);
+                            }
+                }
+                if (type == D3DPT_TRIANGLELIST && n <= 18 && !panelPass)
                 {
                     float cx = 0.0f, cy = 0.0f;
                     unsigned corners = 0;
@@ -1757,7 +1937,7 @@ namespace dcvr
                         allFlat = ((const TlVertex*)data)[i].rhw == 1.0f;
                     flatUi = allFlat;
                 }
-                bool bigPanel = false;
+                bool bigPanel = panelPass;
                 // Game effects (muzzle flash and smoke, shells, bullet hits) are flat
                 // too -- GOG gave that code no depth -- but their corners, or each
                 // quad's centre for a billboard, are points the GTE projected this
@@ -1950,7 +2130,11 @@ namespace dcvr
                 // re-sorts from the head every frame (step 60: blood sank under the
                 // floor when the floor came later). Applied to the test and the depth
                 // write alike; the draw-order tolerance stays below it.
-                const float prio = (nv <= 18 && !shadowOnFloor) ? 1.0f - g_config.vrDecalPriority : 1.0f;
+                // Step 181 (capture 75607: panels' three lights flickering, mostly unlit): additive glows lie on
+                // the surface they light, often in draws of more than 18 vertices that missed the decal pull and
+                // tied with the panel. An additive draw always takes the decal pull (a glow hides nothing).
+                const bool glow = blend && dstB == D3DBLEND_ONE && op == D3DBLENDOP_ADD;
+                const float prio = ((nv <= 18 || glow) && !shadowOnFloor) ? 1.0f - g_config.vrDecalPriority : 1.0f;
                 const float tolPull = (1.0f - g_config.vrDepthTolerance) * prio;
                 if (CaptureActive())
                 {
@@ -2111,6 +2295,20 @@ namespace dcvr
             cur->Release();
             return hr;
         }
+    }
+
+    void StereoTimingTake(float ms[4], unsigned* eyeDraws)
+    {
+        LARGE_INTEGER f;
+        QueryPerformanceFrequency(&f);
+        const double k = 1000.0 / (double)f.QuadPart;
+        ms[0] = (float)(g_qEyes * k);
+        ms[1] = (float)(g_qFlush * k);
+        ms[2] = (float)(g_qOverlay * k);
+        ms[3] = (float)(g_qSubmit * k);
+        *eyeDraws = g_nEyeDraws;
+        g_qEyes = g_qFlush = g_qOverlay = g_qSubmit = 0;
+        g_nEyeDraws = 0;
     }
 
     bool StereoVideoThisFrame()
@@ -2321,6 +2519,8 @@ namespace dcvr
                          const void* data, UINT stride, unsigned rtWidth, unsigned rtHeight, bool vr,
                          float depthPull)
     {
+        QTimer qt(g_qEyes);
+        ++g_nEyeDraws;
         if (vr && stride == sizeof(TlVertex) && ReplayRecording())
         {
             ReplayRecordEyes(device, view, type, prims, data, depthPull, g_drawIsUi, g_recDepth);

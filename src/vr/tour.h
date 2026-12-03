@@ -20,6 +20,8 @@
 namespace dcvr
 {
     void TourRequestNext();
+    // Step 182: back to the room before this one (the rooms she was in, newest last).
+    void TourRequestPrevious();
     // Scene thread, each scene build (G: the game's work struct); live = gameplay, not a cutscene.
     void TourOnScene(uint8_t* g, bool live);
 }

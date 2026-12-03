@@ -42,6 +42,11 @@ namespace dcvr
             DCVR_LOG_FIRST(200, "diag: slow scene build %.1f ms%s", ms, cut ? " (camera cut)" : "");
     }
 
+    float DiagPeekSceneMs()
+    {
+        return g_sceneMs;
+    }
+
     void DiagPushFrame(const DiagFrame& in)
     {
         DiagFrame f = in;

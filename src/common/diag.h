@@ -19,6 +19,7 @@ namespace dcvr
     };
 
     // Present thread, once per frame.
+    float DiagPeekSceneMs();  // step 187: the slowest scene build since the last frame pushed
     void DiagPushFrame(const DiagFrame& f);
     // Scene thread: a scene build took this long; cut = the game camera changed.
     void DiagSceneBuild(float ms, bool cut, bool cutscene);

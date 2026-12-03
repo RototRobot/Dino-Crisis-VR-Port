@@ -15,6 +15,7 @@ namespace dcvr
         float p[3];
         float u, v;
         DWORD colour;
+        uint32_t id = 0xFFFFFFFFu;  // step 189: the body's vertex number (its eye projection is shared), else none
     };
 
     // Switched on and loaded (on first use, on the scene thread).

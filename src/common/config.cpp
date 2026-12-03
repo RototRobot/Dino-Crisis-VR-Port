@@ -135,6 +135,7 @@ namespace dcvr
         c.vrTextLast = ReadInt(ini, "vr", "text_last", c.vrTextLast);
         c.vrTextDepth = ReadFloat(ini, "vr", "text_depth", c.vrTextDepth);
         c.textBox = ReadInt(ini, "vr", "text_box", c.textBox);
+        c.bodyThread = ReadInt(ini, "vr", "body_thread", c.bodyThread);
         c.textFollow = ReadInt(ini, "vr", "text_follow", c.textFollow);
         c.vrTextFollowDeg = ReadFloat(ini, "vr", "text_follow", c.vrTextFollowDeg);
         c.cutsceneSignals = ReadInt(ini, "diag", "cutscene_signals", c.cutsceneSignals);

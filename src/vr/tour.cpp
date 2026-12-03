@@ -1,4 +1,5 @@
 #include "tour.h"
+#include <vector>
 #include "../common/config.h"
 #include "../common/log.h"
 #include "../re/game_image.h"
@@ -31,6 +32,7 @@ namespace dcvr
         uint16_t g_room = 0;
         int g_liveBuilds = 0;
         DWORD g_lastJump = 0;
+        bool g_backJump = false;  // step 182: the next room change is a jump back
 
         void Path(char* out, size_t n)
         {
@@ -161,6 +163,31 @@ namespace dcvr
             }
         }
 
+        std::vector<uint16_t> g_history;  // step 182: rooms left, newest last (at most 64)
+
+        // Step 182 (user: a "previous room" to go back for more logs): the newest room left that has a door record.
+        void JumpBack(uint16_t cur)
+        {
+            while (!g_history.empty())
+            {
+                const uint16_t back = g_history.back();
+                g_history.pop_back();
+                auto it = g_rooms.find(back);
+                if (back == cur || it == g_rooms.end() || !it->second.haveDoor)
+                    continue;
+                static uint8_t s_rec[0x40];
+                memset(s_rec, 0, sizeof(s_rec));
+                memcpy(s_rec, it->second.rec, kRecSize);
+                Log("tour: back to stage %u room %u", back >> 8, back & 0xFF);
+                g_backJump = true;  // the room change this causes is not pushed again
+                typedef void(__cdecl * DoorGo)(const uint8_t*);
+                ((DoorGo)kDoorGo)(s_rec);
+                g_lastJump = GetTickCount();
+                return;
+            }
+            Log("tour: no earlier room to go back to");
+        }
+
         void Jump(uint8_t* g, uint16_t cur)
         {
             // A room behind a door of this one first, else the lowest known one not yet visited.
@@ -207,6 +234,12 @@ namespace dcvr
         }
     }
 
+    void TourRequestPrevious()
+    {
+        if (g_config.tour)
+            InterlockedExchange(&g_request, 2);
+    }
+
     void TourRequestNext()
     {
         if (g_config.tour)
@@ -231,6 +264,13 @@ namespace dcvr
         memcpy(&cur, g + kRoomWord, 2);
         if (cur != g_room)
         {
+            if (PlausibleRoom(g_room) && PlausibleRoom(cur) && !g_backJump)
+            {
+                g_history.push_back(g_room);
+                if (g_history.size() > 64)
+                    g_history.erase(g_history.begin());
+            }
+            g_backJump = false;
             g_room = cur;
             g_liveBuilds = 0;
         }
@@ -260,7 +300,7 @@ namespace dcvr
             if (g_dirty)
                 Save();
         }
-        if (InterlockedExchange(&g_request, 0))
+        if (const LONG req = InterlockedExchange(&g_request, 0))
         {
             if (g_liveBuilds < 30 || GetTickCount() - g_lastJump < 3000)
             {
@@ -268,7 +308,10 @@ namespace dcvr
                 return;
             }
             Collect(g, cur);
-            Jump(g, cur);
+            if (req == 2)
+                JumpBack(cur);
+            else
+                Jump(g, cur);
         }
     }
 }

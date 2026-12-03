@@ -184,6 +184,8 @@ namespace dcvr
         }
 
         // End of a frame, from whichever Present the frame used.
+        float g_presentMs = 0.0f;  // step 187: the last real Present's time
+
         void FrameBoundary(const char* via)
         {
             if (CaptureActive())
@@ -200,6 +202,7 @@ namespace dcvr
                 g_s.sumMs += ms;
                 g_s.maxMs = ms > g_s.maxMs ? ms : g_s.maxMs;
                 ++g_s.timedFrames;
+                const float sceneMs = DiagPeekSceneMs();  // step 187: before DiagPushFrame resets it
                 DiagFrame df = {};
                 df.frameMs = (float)ms;
                 df.draws = g_s.dpup + g_s.dp;
@@ -207,9 +210,15 @@ namespace dcvr
                 df.texCreates = g_s.texCreates;
                 df.texUpdates = g_s.texUpdates;
                 DiagPushFrame(df);
+                float st[4];
+                unsigned eyeDraws = 0;
+                StereoTimingTake(st, &eyeDraws);
                 if (ms > 50.0)
-                    DCVR_LOG_FIRST(300, "slow frame %u: %.1f ms (textures created %u, updated %u, draws %u, prims %u)",
-                                   g_s.frame, ms, g_s.texCreates, g_s.texUpdates, g_s.dpup + g_s.dp, g_s.prims);
+                    DCVR_LOG_FIRST(300, "slow frame %u: %.1f ms (textures created %u, updated %u, draws %u, prims %u) -- "
+                                        "draw thread: eyes %.1f ms (%u eye draws), held %.1f, overlays %.1f, submit %.1f, "
+                                        "last Present %.1f; scene build %.1f",
+                                   g_s.frame, ms, g_s.texCreates, g_s.texUpdates, g_s.dpup + g_s.dp, g_s.prims, st[0],
+                                   eyeDraws, st[1], st[2], st[3], g_presentMs, sceneMs);
                 if (g_s.timedFrames == 300)
                 {
                     unsigned lookups = 0, hits = 0, objReal = 0, objMissing = 0;
@@ -287,7 +296,12 @@ namespace dcvr
                 VrSubmitFrame(g_s.gameRt, StereoActive());
             VrMirrorPresent();
             Activity("SwapChain::Present (DXVK)");
+            LARGE_INTEGER p0, p1, pf;
+            QueryPerformanceCounter(&p0);
             HRESULT hr = g_swapPresent(self, src, dst, hwnd, dirty, flags);
+            QueryPerformanceCounter(&p1);
+            QueryPerformanceFrequency(&pf);
+            g_presentMs = (float)((double)(p1.QuadPart - p0.QuadPart) * 1000.0 / (double)pf.QuadPart);
             Activity(nullptr);
             if (vrHere)
                 VrSubmitWait();

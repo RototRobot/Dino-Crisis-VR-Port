@@ -98,6 +98,7 @@ namespace dcvr
             RGodLast = RGodFirst + GodTestCount - 1,
             RQuickSave,
             RTour,
+            RTourBack,
             RRecenter,
             RClose,
             RCount
@@ -178,6 +179,7 @@ namespace dcvr
             {"God test: snapshot", Button, -2},  // step 171: out of the menu
             {"Quick save (test)", Button, -1},
             {"Room tour: next room", Button, -1},
+            {"Room tour: previous room", Button, -1},
             {"Recentre view", Button, -1},
             {"Close and save", Button, -1},
         };
@@ -203,6 +205,7 @@ namespace dcvr
                     g_list[g_listN++] = r;
             for (int r = 0; r < RCount; ++r)
                 if (kRows[r].cat == -1 && (r != RQuickSave || g_config.quickSave) && (r != RTour || g_config.tour) &&
+                    (r != RTourBack || g_config.tour) &&
                     (r < RGodFirst || r > RGodLast || g_config.godResearch))  // -2: set aside, not shown
                     g_list[g_listN++] = r;
         }
@@ -932,6 +935,8 @@ namespace dcvr
                     GodResearchRequest(row - RGodFirst);
                 else if (row == RTour)
                     TourRequestNext();
+                else if (row == RTourBack)
+                    TourRequestPrevious();
                 else if (row == RHandRecord)
                     HandDebugRecord();
                 else if (row == RGunRecord)

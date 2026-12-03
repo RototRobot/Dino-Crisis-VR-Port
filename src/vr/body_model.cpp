@@ -2920,6 +2920,7 @@ namespace dcvr
                 m.u = g_verts[id[c]].uv[0];
                 m.v = g_verts[id[c]].uv[1];
                 m.colour = g_colour[id[c]];
+                m.id = id[c];
                 out.push_back(m);
             }
         }

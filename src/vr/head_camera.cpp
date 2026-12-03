@@ -344,10 +344,24 @@ namespace dcvr
                 // wall switching off, a door), not the per-camera list -- forget it
                 // (step 47: lasers stayed visible after being deactivated).
                 const bool shown = (*f & 2) != 0;
-                if (g_partShownLast[i] && !shown && !cameraChanged && settled)
+                // Step 181 (captures 71000 / 71728: areas missing at the heliport; 15 rooms had parts learned): a
+                // single switch with the camera still is also how the game hides walls as she moves under a
+                // following camera, so it no longer counts. A gameplay part flickers: three switches within 2 s with
+                // the camera still (the lasers flip parts 4 / 5 every frame while on).
                 {
-                    g_partGone[i] = true;
-                    PlayPartsAdd(i);
+                    static DWORD s_flip[kPartCount][3];
+                    if (g_partShownLast[i] != shown && !cameraChanged && settled)
+                    {
+                        const DWORD now = GetTickCount();
+                        s_flip[i][0] = s_flip[i][1];
+                        s_flip[i][1] = s_flip[i][2];
+                        s_flip[i][2] = now;
+                        if (s_flip[i][0] && now - s_flip[i][0] < 2000)
+                        {
+                            g_partGone[i] = !shown;
+                            PlayPartsAdd(i);
+                        }
+                    }
                 }
                 if (shown)
                     g_partGone[i] = false;
@@ -380,6 +394,46 @@ namespace dcvr
                 {
                     *f |= 2;
                     g_partForced[i] = true;
+                }
+            }
+            // Step 186 (heliport captures 12296..13050: parts 11 / 13 forced and still not drawn): the room loop
+            // (0x44D8A5) also skips a part whose parent (+0x40, unless the root G+0xB4) lacks bit 1. A forced part's
+            // hidden parents are forced too; if one is a gameplay part (learned), the child stays hidden with it.
+            for (int i = 0; i < kPartCount; ++i)
+            {
+                if (!g_partForced[i])
+                    continue;
+                uint8_t* par = *(uint8_t**)(g + kPartBase + i * kPartStride + 0x40);
+                int chain[8], n = 0;
+                bool blocked = false;
+                while (par && par != g + kRootOffset && n < 8)
+                {
+                    const uintptr_t base = (uintptr_t)(g + kPartBase), at = (uintptr_t)par;
+                    if (at < base || at >= base + kPartCount * kPartStride || (at - base) % kPartStride)
+                        break;  // not one of the part records: left to the game
+                    const int k = (int)((at - base) / kPartStride);
+                    const uint32_t pf = *(const uint32_t*)(par + 0x30);
+                    if (pf & 2)
+                        break;  // shown: the rest of the chain is the game's
+                    if (!(pf & 1) || ((g_playMask >> k) & 1))
+                    {
+                        blocked = true;  // a missing or gameplay parent: the child follows it
+                        break;
+                    }
+                    chain[n++] = k;
+                    par = *(uint8_t**)(par + 0x40);
+                }
+                if (blocked)
+                {
+                    *(uint32_t*)(g + kPartBase + i * kPartStride + 0x30) &= ~2u;
+                    g_partForced[i] = false;
+                    continue;
+                }
+                for (int c = 0; c < n; ++c)
+                {
+                    *(uint32_t*)(g + kPartBase + chain[c] * kPartStride + 0x30) |= 2;
+                    g_partForced[chain[c]] = true;
+                    DCVR_LOG_FIRST(40, "room memory: part %d forced on as the parent of part %d", chain[c], i);
                 }
             }
             if (learned)
@@ -543,6 +597,17 @@ namespace dcvr
                 g_chaseDistWant = g_chaseDistNow = g_config.chaseDistance;
             float lx = 0.0f, ly = 0.0f;
             VrInputLookStick(&lx, &ly);
+            if (!g_firstPerson && HeadCameraAimingNow())
+            {
+                // Step 184: aiming, the look stick turns her (vr_input.cpp) and the camera swings round behind her.
+                lx = 0.0f;
+                float d = yawNow - g_chaseYaw;
+                while (d > 3.14159265f)
+                    d -= 6.2831853f;
+                while (d < -3.14159265f)
+                    d += 6.2831853f;
+                g_chaseYaw += d * 0.25f;
+            }
             if (g_config.chaseTurnMode == 1)
             {
                 if (fabsf(lx) < 0.3f)
@@ -1565,6 +1630,51 @@ namespace dcvr
             g_laserMinT = LineHit(g_laserUsed, 0.0f, g_laserMinT, view, triangles, verts, stride);
     }
 
+    // Step 184: aiming = the game's busy flag AND her aim step (+0x3E word 0x100..0x1FF), any gun.
+    bool HeadCameraAimingNow()
+    {
+        uint8_t* g = g_game.knownBuild ? Game() : nullptr;
+        if (!g)
+            return false;
+        const uint8_t* pe = g + kEntityBase + kPlayerSlot * kEntityStride;
+        // Step 188 (captures 1135 / 1374, state watch: turning while aiming, +0x3E went 105 > 107 > 106 > 0007 with her
+        // state still 0x0601): the aim step drops out of 0x1xx mid-turn, modern movement cut in and the turn restarted
+        // (a rapid step sound, no turn). Her state +0x3C 1 / +0x3D 6 is aiming throughout, any gun.
+        if (pe[0x3C] == 1 && pe[0x3D] == 6)
+            return true;
+        if (!(*(const uint32_t*)(g + 0x40) & 0x800))
+            return false;
+        uint16_t step;
+        memcpy(&step, pe + 0x3E, 2);
+        return (step & 0xFF00) == 0x100;
+    }
+
+    // Step 184, first person while aiming: which way the game should turn her to face the view (-1 left, +1 right,
+    // 0 within 10 degrees). Her yaw grows turning right (the modern movement's stick right = view right).
+    int HeadCameraAimTurnToView()
+    {
+        uint8_t* g = g_game.knownBuild ? Game() : nullptr;
+        if (!g)
+            return 0;
+        const float want = atan2f(g_viewFwd[0], g_viewFwd[1]);
+        const float now = *(const int16_t*)(g + kEntityBase + kPlayerSlot * kEntityStride + 0x2A) * (6.2831853f / 4096.0f);
+        float d = want - now;
+        while (d > 3.14159265f)
+            d -= 6.2831853f;
+        while (d < -3.14159265f)
+            d += 6.2831853f;
+        // Step 185 (user: a rapid stepping sound turning in first person, smooth in third): the turn stopped at
+        // 10 degrees and small head movements restarted it, a new step each time. Hysteresis: start beyond 10
+        // degrees, keep turning (the same way) until within 2.
+        const float d2r = 3.14159265f / 180.0f;
+        static int s_turning = 0;
+        if (s_turning && (d * s_turning < 2.0f * d2r))
+            s_turning = 0;
+        if (!s_turning && (d > 10.0f * d2r || d < -10.0f * d2r))
+            s_turning = d > 0.0f ? 1 : -1;
+        return s_turning;
+    }
+
     bool HeadCameraGameAiming()
     {
         const uint8_t* g = g_game.knownBuild ? Game() : nullptr;
@@ -1802,6 +1912,27 @@ namespace dcvr
         g_carryStickTick = GetTickCount();
         if (GodHandsCarrying())
             return false;  // step 168: carrying her, the stick moves the view (the camera pivot)
+        {
+            // Step 182 / 183 (user: aiming the shotgun walked her in circles; then, with G+0x40 bit 0x800 alone,
+            // modern movement was off whenever the shotgun was out): aiming = that flag AND her aim step
+            // (+0x3E word, FINDINGS: 0x100 raising .. 0x107 aim steps) in 0x100..0x1FF, any gun.
+            uint8_t* g0 = Game();
+            if (g0 && HeadCameraGameAiming())
+            {
+                const uint8_t* pe = g0 + kEntityBase + kPlayerSlot * kEntityStride;
+                uint16_t step;
+                memcpy(&step, pe + 0x3E, 2);
+                static uint16_t s_logged = 0;
+                if (HeadCameraAimingNow())
+                    return false;  // the stick stays the game's d-pad (turn on the spot)
+                if (step != s_logged)
+                {
+                    s_logged = step;
+                    DCVR_LOG_FIRST(20, "controls: game busy flag set but not aiming (+0x3E %04X, state %02X%02X): modern movement kept",
+                                   step, pe[0x3D], pe[0x3C]);
+                }
+            }
+        }
         if (StereoUiVisible())
             return false;  // text / a menu on screen: the stick is a d-pad (dialogue choices)
         const float mag = sqrtf(sx * sx + sy * sy);

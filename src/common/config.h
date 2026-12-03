@@ -135,6 +135,7 @@ namespace dcvr
         int fpTrackHands = 1;              // first person: the arms follow the controllers, aiming the right one
         int fpLaser = 1;                   // laser sight on the gun: 0 off, 1 while aiming, 2 always
         int vrTextLast = 1;                // [vr] text_last: text / menus drawn after the models (step 133)
+        int bodyThread = 1;                // [vr] body_thread: her model built on its own thread (step 190)
         int textBox = 0;                   // [vr] text_box: a see-through dark box behind the game's text in play (step 171)
         int textFollow = 0;                // [vr] text_follow: 0 the text stays in the room (turns after you), 1 fixed to the view
         float vrTextDepth = 1400.0f;       // [vr] text_depth: text / menus this far (game units); 0 = screen_depth

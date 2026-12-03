@@ -48,3 +48,6 @@ __pycache__/
 .vscode/
 Thumbs.db
 desktop.ini
+
+# Local release helpers (hold personal names and paths; never published)
+tools/local/

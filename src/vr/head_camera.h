@@ -43,6 +43,9 @@ namespace dcvr
     // The frame being drawn was rendered by the game from the head (latched
     // by HeadCameraLatch on the draw thread at the start of each frame).
     bool HeadCameraFrameActive();
+    // Step 184: she is aiming (any gun); first person: the turn that faces her to the view (-1, 0, +1).
+    bool HeadCameraAimingNow();
+    int HeadCameraAimTurnToView();
     // Step 173, scene thread, during a scene build: the root's rotation (s16 rows, 4096 = 1) and translation as
     // the head / chase camera set them; false when the game's own are in use.
     bool HeadCameraRootNow(int16_t rows[9], int32_t t[3]);

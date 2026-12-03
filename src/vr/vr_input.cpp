@@ -304,8 +304,34 @@ namespace dcvr
                         ay = 1000;
                     }
                 }
-                else
+                else if (!HeadCameraAimingNow())
                     HeadCameraFaceView();
+            }
+            if (HeadCameraAimingNow())
+            {
+                // Step 184 (user: aiming the shotgun she only walks forward / back and turns): the movement stick
+                // keeps up / down only; the turn comes from the look stick (third person, fixed cameras) or, in first
+                // person, from the view (look stick or turning your body) -- as the game's own left / right, so she
+                // turns as the game does (writing her yaw while aiming makes her slide and stops her firing).
+                bits &= ~(g_dirBits & 0xCu);
+                ax = 0;
+                int turn = 0;
+                if (HeadCameraChase() && HeadCameraFirstPerson())
+                    turn = HeadCameraAimTurnToView();
+                else
+                    turn = g_lookX > 0.5f ? 1 : (g_lookX < -0.5f ? -1 : 0);
+                if (turn > 0)
+                {
+                    bits |= 8;  // right
+                    ax = 1000;
+                }
+                else if (turn < 0)
+                {
+                    bits |= 4;  // left
+                    ax = -1000;
+                }
+                DCVR_LOG_FIRST(1, "controls: aiming -- move stick forward / back, turning from the %s",
+                               HeadCameraChase() && HeadCameraFirstPerson() ? "view" : "look stick");
             }
             if (g_modernPaused)
                 HeadCameraAimFace();

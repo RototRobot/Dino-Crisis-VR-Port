@@ -41,6 +41,9 @@ namespace dcvr
     bool StereoUiVisible();
     // Draw thread: a video frame went to the eyes this frame (step 171: nothing wrote the depth then).
     bool StereoVideoThisFrame();
+    // Step 187: draw-thread time since the last call (ms): eye draws, held draws, overlays, submit; and the eye draw
+    // count. Resets.
+    void StereoTimingTake(float ms[4], unsigned* eyeDraws);
     bool StereoLetterboxRecent();  // the game drew a cutscene letterbox bar in the last 0.3 s (step 133)
     // Present (proxy): counts Presents since the last eye frame ended -- the
     // fallback frame boundary when GOG draws into one target (step 68).
