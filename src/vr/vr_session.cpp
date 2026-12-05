@@ -233,6 +233,7 @@ namespace dcvr
 
         g_system->GetRecommendedRenderTargetSize(&g_eyeW, &g_eyeH);
         const uint32_t w = g_eyeW, h = g_eyeH;
+        static float rawTops[2], rawBottoms[2];  // step 194: logged below
         for (int i = 0; i < 2; ++i)
         {
             const vr::EVREye e = i == 0 ? vr::Eye_Left : vr::Eye_Right;
@@ -244,8 +245,12 @@ namespace dcvr
             // tan[2]), so tan[2] must be the upper edge in y-down (-rawBottom) and tan[3] the lower (-rawTop). Equal
             // on a symmetric headset (G2: -1.050 / 1.056, a 0.3 degree error); Quest headsets are strongly
             // asymmetric, which put the picture several degrees off in pitch, swimming as the head moved.
-            g_tan[i][2] = -rawBottom;
-            g_tan[i][3] = -rawTop;
+            // Step 194 ([vr] eye_tangent_fix, default 1; user: on a G2 the bottom of the view swam a little after
+            // step 191): 0 = the old mapping (raw top / bottom as given), for comparing on one headset.
+            rawTops[i] = rawTop;
+            rawBottoms[i] = rawBottom;
+            g_tan[i][2] = g_config.eyeTangentFix ? -rawBottom : rawTop;
+            g_tan[i][3] = g_config.eyeTangentFix ? -rawTop : rawBottom;
             g_eyeToHead[i] = From34(g_system->GetEyeToHeadTransform(e));
         }
         char model[128] = {};
@@ -256,8 +261,9 @@ namespace dcvr
             (g_eyeToHead[1].t[0] - g_eyeToHead[0].t[0]) * 1000.0f);
         for (int i = 0; i < 2; ++i)
         {
-            Log("vr: %s eye tangents l=%.4f r=%.4f up=%.4f down=%.4f (y down)", i == 0 ? "left " : "right", g_tan[i][0],
-                g_tan[i][1], g_tan[i][2], g_tan[i][3]);
+            Log("vr: %s eye tangents l=%.4f r=%.4f up=%.4f down=%.4f (y down; raw top %.4f bottom %.4f; eye_tangent_fix %d)",
+                i == 0 ? "left " : "right", g_tan[i][0], g_tan[i][1], g_tan[i][2], g_tan[i][3], rawTops[i], rawBottoms[i],
+                g_config.eyeTangentFix);
             // Eye-to-head (step 64: stereo felt crossed on another headset): a
             // non-identity rotation means angled displays.
             const Rigid& e = g_eyeToHead[i];
@@ -467,6 +473,14 @@ namespace dcvr
 
     namespace
     {
+        // Step 195 (user: in Diorama the pause menu, map and inventory were too low): the room is lowered by the
+        // diorama's raise, which took the game's flat screens down with it. They sit where they would without
+        // Diorama (your own height offset still applies).
+        float ScreenLift()
+        {
+            return g_config.diorama ? g_config.dioramaHeight - g_config.heightOffset : 0.0f;
+        }
+
         // Text that follows the head lazily (step 133, [vr] text_follow): the text screen's turn about the
         // room's up. While the head looks within text_follow degrees of it, it stays; past that it turns
         // after the head until it is within 3 degrees again. Updated with each head pose.
@@ -524,7 +538,7 @@ namespace dcvr
         // As VrCameraToEye, the screen turned by the text's yaw about the room's up first.
         const float upm = UiUpm();
         const float a = g_textYaw, c = cosf(a), s = sinf(a);
-        const float r0[3] = {p[0] / upm, -p[1] / upm, -p[2] / upm};
+        const float r0[3] = {p[0] / upm, -p[1] / upm + ScreenLift(), -p[2] / upm};
         const float q[3] = {c * r0[0] + s * r0[2], r0[1], -s * r0[0] + c * r0[2]};
         const Rigid& roomToEye = g_roomToEye[eye];
         float e[3];
@@ -554,7 +568,7 @@ namespace dcvr
         // Camera space (x right, y down, z forward, game units) is OpenVR's
         // room turned 180 degrees about x: flip y and z, and scale to metres.
         const float upm = UiUpm();
-        const float q[3] = {p[0] / upm, -p[1] / upm, -p[2] / upm};
+        const float q[3] = {p[0] / upm, -p[1] / upm + ScreenLift(), -p[2] / upm};
         const Rigid& roomToEye = g_roomToEye[eye];
         float e[3];
         for (int i = 0; i < 3; ++i)

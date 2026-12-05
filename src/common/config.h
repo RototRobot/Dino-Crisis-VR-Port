@@ -87,6 +87,7 @@ namespace dcvr
         int padLeftStickClick = 9;  // short press: pause (long press: camera mode)
         int padRightStickClick = 8; // short press: option screen (long press: recentre)
         int longPressMs = 600;
+        int gamepad = 1;  // [controls] gamepad: an XInput pad's right stick turns, Back held = VR menu (step 196)
         int padMoveStick = 0;       // 0 = left stick moves, 1 = right
         int fpAimTurn = 0;          // [vr] fp_aim_turn: 0 the game turns her to its target while aiming, 1 the gun does (step 136)
         int fpGrabThird = 1;        // [vr] fp_grab_third: first person -> third while a dinosaur has her (step 136)
@@ -136,6 +137,7 @@ namespace dcvr
         int fpLaser = 1;                   // laser sight on the gun: 0 off, 1 while aiming, 2 always
         int vrTextLast = 1;                // [vr] text_last: text / menus drawn after the models (step 133)
         int bodyThread = 1;                // [vr] body_thread: her model built on its own thread (step 190)
+        int eyeTangentFix = 1;             // [vr] eye_tangent_fix: step 191's top / bottom order (0 = the old one, testing)
         int textBox = 0;                   // [vr] text_box: a see-through dark box behind the game's text in play (step 171)
         int textFollow = 0;                // [vr] text_follow: 0 the text stays in the room (turns after you), 1 fixed to the view
         float vrTextDepth = 1400.0f;       // [vr] text_depth: text / menus this far (game units); 0 = screen_depth

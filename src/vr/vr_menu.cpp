@@ -51,6 +51,11 @@ namespace dcvr
             RMirror,
             RDiorama,
             RWindow,
+            RWinW,
+            RWinH,
+            RWinDist,
+            RWinUp,
+            RWinReset,
             RMove,
             RTurn,
             RTurnSpeed,
@@ -129,6 +134,11 @@ namespace dcvr
             {"Desktop view", Option, CView},
             {"Diorama view", Option, CView},
             {"Window view", Option, CView},
+            {"Window width", Slider, CView},    // step 195: shown while Window view is on
+            {"Window height", Slider, CView},
+            {"Window distance", Slider, CView},
+            {"Window up / down", Slider, CView},
+            {"Reset window", Button, CView},
             {"Movement", Option, CControls},
             {"Turning", Option, CControls},
             {"Smooth turn speed", Slider, CControls},
@@ -201,7 +211,7 @@ namespace dcvr
             g_listN = 0;
             g_list[g_listN++] = RCount + g_openCat;
             for (int r = 0; r < RCount; ++r)
-                if (kRows[r].cat == g_openCat)
+                if (kRows[r].cat == g_openCat && (g_config.windowView || r < RWinW || r > RWinReset))
                     g_list[g_listN++] = r;
             for (int r = 0; r < RCount; ++r)
                 if (kRows[r].cat == -1 && (r != RQuickSave || g_config.quickSave) && (r != RTour || g_config.tour) &&
@@ -340,6 +350,14 @@ namespace dcvr
                 return Clamp01(logf(c.worldScale / 0.25f) / logf(16.0f));  // 0.25 .. 4, 1.0 in the middle
             case RHeight:
                 return Clamp01((c.heightOffset + 1.0f) / 2.5f);  // -1 .. +1.5 m
+            case RWinW:
+                return Clamp01((c.windowWidth - 0.4f) / 2.6f);  // 0.4 .. 3 m
+            case RWinH:
+                return Clamp01((c.windowHeight - 0.3f) / 1.7f);  // 0.3 .. 2 m
+            case RWinDist:
+                return Clamp01((c.windowDistance - 0.4f) / 2.6f);  // 0.4 .. 3 m
+            case RWinUp:
+                return Clamp01((-c.windowDrop + 1.0f) / 1.6f);  // 1 m below .. 0.6 m above eye level
             case RGuidePage:
                 return GuidePageCount() > 1 ? (float)GuidePage() / (GuidePageCount() - 1) : 0.0f;
             case RBright:
@@ -414,6 +432,25 @@ namespace dcvr
             case RShadowDark:
                 c.shadowStrength = floorf(u * 20.0f + 0.5f) / 20.0f;
                 break;
+            case RWinW:
+                c.windowWidth = floorf((0.4f + u * 2.6f) * 20.0f + 0.5f) / 20.0f;
+                break;
+            case RWinH:
+                c.windowHeight = floorf((0.3f + u * 1.7f) * 20.0f + 0.5f) / 20.0f;
+                break;
+            case RWinDist:
+                c.windowDistance = floorf((0.4f + u * 2.6f) * 20.0f + 0.5f) / 20.0f;
+                break;
+            case RWinUp:
+            {
+                float up = -1.0f + u * 1.6f;
+                if (fabsf(up) < 0.02f)
+                    up = 0.0f;
+                c.windowDrop = -floorf(up * 100.0f + 0.5f) / 100.0f;
+                if (c.windowDrop == 0.0f)
+                    c.windowDrop = 0.0f;  // no "-0.00"
+                break;
+            }
             case RHeight:
             {
                 float h = -1.0f + u * 2.5f;
@@ -549,6 +586,18 @@ namespace dcvr
             case RHeight:
                 snprintf(out, n, "%+.2f m", c.heightOffset);
                 return;
+            case RWinW:
+                snprintf(out, n, "%.2f m", c.windowWidth);
+                return;
+            case RWinH:
+                snprintf(out, n, "%.2f m", c.windowHeight);
+                return;
+            case RWinDist:
+                snprintf(out, n, "%.2f m", c.windowDistance);
+                return;
+            case RWinUp:
+                snprintf(out, n, "%+.2f m", -c.windowDrop);
+                return;
             case RGuide:
             {
                 static const char* kMode[3] = {"Off", "With this menu", "Always"};
@@ -654,6 +703,7 @@ namespace dcvr
                 break;
             case RWindow:
                 c.windowView = !c.windowView;
+                BuildList();  // step 195: its size rows show only while it is on
                 break;
             case RHanded:
                 c.leftHanded = !c.leftHanded;
@@ -744,6 +794,10 @@ namespace dcvr
             put("vr", "desktop_mirror", "%.0f", c.desktopMirror);
             put("vr", "diorama", "%.0f", c.diorama);
             put("vr", "window_view", "%.0f", c.windowView);
+            put("vr", "window_width", "%.2f", c.windowWidth);
+            put("vr", "window_height", "%.2f", c.windowHeight);
+            put("vr", "window_distance", "%.2f", c.windowDistance);
+            put("vr", "window_drop", "%.2f", c.windowDrop);
             put("vr", "body_soft_amount", "%.1f", c.bodySoftAmount);
             put("controls", "modern_movement", "%.0f", c.modernChase);
             put("controls", "modern_movement_fixed", "%.0f", c.modernFixed);
@@ -922,6 +976,13 @@ namespace dcvr
                 {
                     g_config.worldScale = 1.0f;
                     g_config.heightOffset = 0.0f;
+                }
+                else if (row == RWinReset)
+                {
+                    g_config.windowWidth = 1.2f;
+                    g_config.windowHeight = 0.9f;
+                    g_config.windowDistance = 1.0f;
+                    g_config.windowDrop = 0.15f;
                 }
                 else if (row == RRecenter)
                 {

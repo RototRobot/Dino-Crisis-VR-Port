@@ -1,7 +1,7 @@
 r"""Blender (headless): a fitted hair mesh scaled about the middle of the head, kept off the skin (2026-11-28).
 
     blender -b --factory-startup --python tools/hair_scale.py -- <hair .blend> <character .fbx> <out .blend>
-        [--scale K] [--lower CM] [--forward CM] [--pivot-drop M] [--gap CM] [--smooth CM] [--body NAME]
+        [--object NAME] [--scale K] [--deflate K] [--lower CM] [--forward CM] [--pivot-drop M] [--gap CM] [--smooth CM] [--body NAME]
 
 Every vertex moved toward the pivot by (1 - K) of its distance (--scale, default 0.95): the hair is smaller all
 round, its shape and its flare kept; then --lower (default 0) moves it down by CM (a lower hairline: less forehead), fully from --lower-from
@@ -10,7 +10,7 @@ round, its shape and its flare kept; then --lower (default 0) moves it down by C
 (default 0.10 m) below its top (about the middle of the skull). Where that brings hair nearer the skin than --gap
 (default 0.3 cm), or nearer than it was if it already was (hidden inner layers), it is pushed back out along the
 skin's normal (at most --max-push, default 3 cm, a step), the pushes smoothed (Gaussian, --smooth, default 1.5 cm) so strands move
-whole; four rounds. UVs are kept.
+whole; four rounds (on at most --proxy vertices, default 20000, spread to the rest). UVs are kept.
 """
 import sys
 
@@ -37,7 +37,13 @@ bpy.ops.import_scene.fbx(filepath=char_f)
 body = bpy.data.objects[opts.get('body', 'Genesis8Female.Shape')]
 with bpy.data.libraries.load(hair_f) as (src, dst):
     dst.objects = [n for n in src.objects]
-hair = next(o for o in dst.objects if o is not None and o.type == 'MESH')
+# --object NAME: the hair in a file that also holds the character (meshy_hair.py saves MeshyHair with her);
+# default MeshyHair if there, else the first mesh.
+want = opts.get('object') or next((o.name for o in dst.objects if o is not None and o.name == 'MeshyHair'), None)
+hair = next(o for o in dst.objects if o is not None and o.type == 'MESH' and (want is None or o.name == want))
+for o in dst.objects:
+    if o is not None and o is not hair and o.users == 0:
+        bpy.data.objects.remove(o)
 bpy.context.scene.collection.objects.link(hair)
 me = hair.data
 me.transform(hair.matrix_world)
@@ -62,23 +68,20 @@ def sdist(p):
     return np.array(nrm), (p - np.array(loc)) @ np.array(nrm)
 
 
-need = np.array([min(GAP, sdist(p)[1]) for p in before])
-
-
-def push(c):
+def push(c, need_):
     n_ = 0
     for k in range(len(c)):
         nrm, d = sdist(c[k])
-        if nrm is not None and need[k] - MAXP < d < need[k] - 1e-4:
-            c[k] = c[k] + nrm * (need[k] - d)
+        if nrm is not None and need_[k] - MAXP < d < need_[k] - 1e-4:
+            c[k] = c[k] + nrm * (need_[k] - d)
             n_ += 1
     return n_
 
 
-def smooth_field(disp):
+def smooth_field(rest, disp):
     outd = np.zeros_like(disp)
-    for s in range(0, len(before), 1024):
-        d2 = ((before[s:s + 1024, None, :] - before[None, :, :]) ** 2).sum(-1)
+    for s in range(0, len(rest), 1024):
+        d2 = ((rest[s:s + 1024, None, :] - rest[None, :, :]) ** 2).sum(-1)
         wk = np.exp(-d2 / (2 * SIG * SIG)).astype(np.float32)
         outd[s:s + 1024] = (wk @ disp) / wk.sum(1, keepdims=True)
     return outd
@@ -93,12 +96,52 @@ t_ = np.clip((top - scaled[:, 2]) / LF, 0.0, 1.0)
 scaled[:, 2] -= LOWER * t_ * t_ * (3 - 2 * t_)
 # --forward: all of it toward the face (-Y) by CM (the back of the skull pushes the back hair out again).
 scaled[:, 1] -= float(opts.get('forward', '0')) / 100.0
-co = scaled.copy()
+# The skin pushes are worked out and smoothed on at most --proxy (default 20000) vertices spread over the mesh
+# (2026-12-04: a 1.2M-vertex hair); every vertex then takes the smoothed push of its nearest proxies (Gaussian).
+NP = int(opts.get('proxy', '20000'))
+pi = np.arange(len(before)) if len(before) <= NP else np.linspace(0, len(before) - 1, NP).astype(int)
+
+
+def spread(dp):
+    # Proxy displacements to every vertex (Gaussian over its 6 nearest proxies).
+    if len(pi) == len(before):
+        return dp
+    from mathutils import kdtree
+    kd = kdtree.KDTree(len(pi))
+    for k, p in enumerate(before[pi]):
+        kd.insert(p, k)
+    kd.balance()
+    out_ = np.zeros_like(before)
+    for k, p in enumerate(before):
+        hits = kd.find_n(p, 6)
+        w_ = np.array([np.exp(-(h[2] * h[2]) / (2 * SIG * SIG)) + 1e-12 for h in hits])
+        out_[k] = (dp[[h[1] for h in hits]] * w_[:, None]).sum(0) / w_.sum()
+    return out_
+
+
+# --deflate K (2026-12-04): less volume, the hair lying closer to the head: each vertex moved toward the nearest
+# point of her skin by (1 - K) of its distance from it (hair at the scalp barely moves, puffed-out hair most); the
+# moves smoothed (Gaussian, --smooth) so strands move whole. Full within 70% of --deflate-reach (default 10 cm) of the skin, fading out over the rest.
+DEF = float(opts.get('deflate', '1'))
+if DEF < 1.0:
+    RCH = float(opts.get('deflate-reach', '10')) / 100.0
+    dd = np.zeros((len(pi), 3))
+    for k, p in enumerate(scaled[pi]):
+        loc, nrm, _, dist = bvh.find_nearest(p, RCH)
+        if loc is not None:
+            dd[k] = (np.array(loc) - p) * (1.0 - DEF) * min(1.0, (RCH - dist) / (0.3 * RCH))  # full, faded over the last 30%
+    dd = smooth_field(before[pi], dd)
+    scaled = scaled + spread(dd)
+    print('SCALE deflate %.2f: moves up to %.1f cm' % (DEF, np.linalg.norm(dd, axis=1).max() * 100))
+rest_p, sc_p = before[pi], scaled[pi]
+need_p = np.array([min(GAP, sdist(p)[1]) for p in rest_p])
+co_p = sc_p.copy()
 for it in range(4):
-    push(co)
-    # Only the push is smoothed; the scale itself stays exact.
-    co = scaled + smooth_field(co - scaled)
-last = push(co)
+    push(co_p, need_p)
+    co_p = sc_p + smooth_field(rest_p, co_p - sc_p)
+co = scaled + spread(co_p - sc_p)
+need = np.array([min(GAP, sdist(p)[1]) for p in before]) if len(pi) != len(before) else need_p
+last = push(co, need)
 bm.free()
 me.vertices.foreach_set('co', co.ravel())
 me.update()

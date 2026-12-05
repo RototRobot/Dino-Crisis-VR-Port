@@ -964,12 +964,26 @@ namespace dcvr
         ++g_threadedFrames;
         if (fits && g_config.hz90SwitchTest > 0 && g_threadedFrames >= (unsigned)g_config.hz90SwitchTest)
             why = "switch test";
+        // Step 192 (user test after step 133: a stutter killing a dinosaur): any one frame that did not fit handed
+        // the eyes back (up to 300 ms waiting for the eye thread, then 15 good frames to take them again). A short
+        // run of unfit frames (empty, no 3D scene, too big: up to 10, a third of a second) now keeps the last good
+        // frame on the eye thread; a video, the fuse, the eye thread asking or the switch test still hand back.
+        static int s_unfit = 0;
+        const bool hard = !fits && (g_wantLive || SafetyVrBlocked() || rec.video || g_videoCooldown || g_fused);
+        if (fits)
+            s_unfit = 0;
+        else if (!hard && why && strcmp(why, "switch test") != 0 && ++s_unfit <= 10)
+        {
+            DCVR_LOG_FIRST(40, "hz90: a frame did not fit (%s) -- the last good frame kept (%d in a row)", why, s_unfit);
+            why = nullptr;
+        }
         if (fits)
             Publish();
         else
             rec.Clear();  // not shown: the eye thread keeps the last good frame until the eyes are back
         if (why)
         {
+            s_unfit = 0;
             g_fit = 0;
             ReplayGoLive(why);
         }

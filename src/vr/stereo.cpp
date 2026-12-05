@@ -42,6 +42,7 @@ namespace dcvr
     namespace
     {
         bool g_videoThisFrame = false;  // step 171: a video frame went to the eyes this frame
+        bool g_windowDrawn = false;     // step 195: the window view was drawn under the text this frame
         // Step 187 (user: frame drops in a 30 fps game): draw-thread time per frame, QPC ticks -- the eyes' draws
         // (CPU re-projection and the two eye passes; held draws included), the held draws at the frame's end,
         // the overlays (post process, menu, hands), the VR submit and its wait.
@@ -598,9 +599,14 @@ namespace dcvr
 
         // Step 189 (slow frames: the held draws averaged 10.7 ms, most of it her 47k-vertex model projected per triangle
         // corner, ~250k corners, for each eye): a vertex shared by triangles is projected once per eye per pose.
-        uint32_t g_modelCacheGen = 1;
-        std::vector<float> g_modelQ[2];
-        std::vector<uint32_t> g_modelStamp[2];
+        // Step 193 (90 Hz user test: the game at 4-8 fps, 35 ms recording, models flickering): the eye thread's replays
+        // re-projected her ~230k corners per eye 90 times a second, holding DXVK's lock. The replay now shares
+        // projections too, in its own cache set ([1]; the draw thread's is [0]), a new generation per eye frame
+        // (bumped in ReplayOverlays, the end of each replayed frame: every eye frame has its own head pose).
+        uint32_t g_modelCacheGen = 1;      // draw thread (set 0)
+        uint32_t g_replayCacheGen = 1;     // eye thread (set 1)
+        std::vector<float> g_modelQ[2][2];          // [set][eye]
+        std::vector<uint32_t> g_modelStamp[2][2];
 
         void DrawModelEyes(IDirect3DDevice9* device, IDirect3DTexture9* tex, const std::vector<ModelVertex>& verts,
                            D3DTEXTUREFILTERTYPE filter, bool alphaTest)
@@ -666,19 +672,23 @@ namespace dcvr
                     {
                         const ModelVertex& m = verts[t + c];
                         float q[3];
-                        if (m.id != 0xFFFFFFFFu && !t_replay.active)
+                        if (m.id != 0xFFFFFFFFu)
                         {
-                            if (m.id >= g_modelStamp[eye].size())
+                            const int set = t_replay.active ? 1 : 0;
+                            const uint32_t gen = set ? g_replayCacheGen : g_modelCacheGen;
+                            std::vector<uint32_t>& stamp = g_modelStamp[set][eye];
+                            std::vector<float>& qs = g_modelQ[set][eye];
+                            if (m.id >= stamp.size())
                             {
-                                g_modelStamp[eye].resize(m.id + 1024, 0);
-                                g_modelQ[eye].resize((size_t)(m.id + 1024) * 3);
+                                stamp.resize(m.id + 1024, 0);
+                                qs.resize((size_t)(m.id + 1024) * 3);
                             }
-                            float* cq = &g_modelQ[eye][(size_t)m.id * 3];
-                            if (g_modelStamp[eye][m.id] != g_modelCacheGen)
+                            float* cq = &qs[(size_t)m.id * 3];
+                            if (stamp[m.id] != gen)
                             {
                                 const float p[3] = {m.p[0], m.p[1], m.p[2] - pull};
                                 VrHeadCameraToEye(eye, p, cq);
-                                g_modelStamp[eye][m.id] = g_modelCacheGen;
+                                stamp[m.id] = gen;
                             }
                             q[0] = cq[0];
                             q[1] = cq[1];
@@ -1148,12 +1158,21 @@ namespace dcvr
                 DrawSoftShadows(device);
             unsigned uiCount = 0;
             bool boxDone = !g_config.textBox;
+            bool windowDone = threaded || !g_nowEye;
             for (int uiPass = 0; uiPass < 2; ++uiPass)
             for (unsigned i = 0; i < g_deferredCount; ++i)
             {
                 const DeferredDraw& d = g_deferred[i];
                 if (d.ui != (uiPass == 1))
                     continue;
+                if (d.ui && !windowDone)
+                {
+                    // Step 195 (user: the game's menus cut off in the window view): the window's dark surround
+                    // goes over the scene and models but under the game's text and menus.
+                    windowDone = true;
+                    WindowViewDraw(device, g_nowEye, g_nowW, g_nowH);
+                    g_windowDrawn = true;
+                }
                 if (d.ui && !boxDone)
                 {
                     boxDone = true;
@@ -1238,10 +1257,14 @@ namespace dcvr
 
         void ReplayOverlays(IDirect3DDevice9* device, IDirect3DSurface9* target, unsigned w, unsigned h, unsigned flags)
         {
+            ++g_replayCacheGen;  // step 193: the next replayed frame has a new head pose
             PostProcessEye(device, target, w, h);
             ComfortDrawVignette(device, target, w, h);
             WindowViewDraw(device, target, w, h);
             VrMenuDraw(device, target, w, h);
+            // Step 192: the controller hands (and god hands in Diorama) were drawn on the live path only -- missing
+            // at 90 Hz. After the menu, as on the live path.
+            ControllerHandsDraw(device, target, w, h);
             if (flags & kReplayShot)
                 ScreenshotOnEyeFrame(device, target, w, h);
             if (flags & kReplayMirror)
@@ -1292,7 +1315,8 @@ namespace dcvr
             {
                 PostProcessEye(device, g_nowEye, g_nowW, g_nowH);
                 ComfortDrawVignette(device, g_nowEye, g_nowW, g_nowH);
-                WindowViewDraw(device, g_nowEye, g_nowW, g_nowH);
+                if (!g_windowDrawn)
+                    WindowViewDraw(device, g_nowEye, g_nowW, g_nowH);
                 VrMenuDraw(device, g_nowEye, g_nowW, g_nowH);
                 // After the menu and the guide, which write their depth: in front or behind by distance.
                 ControllerHandsDraw(device, g_nowEye, g_nowW, g_nowH);
@@ -1302,6 +1326,7 @@ namespace dcvr
                 ScreenshotOnEyeFrame(device, g_nowEye, g_nowW, g_nowH);
             }
             delete qOverlay;
+            g_windowDrawn = false;
             ++g_eyeFrameNo;
             D3DSURFACE_DESC eyeDesc = {};
             {

@@ -154,6 +154,18 @@ During a video, A or the right trigger skips it.
 
 "Hold" means a little over half a second. A quick press does the normal action instead.
 
+**Playing with a gamepad** (Xbox-style) works too: the game's own buttons as usual, plus
+
+| Gamepad | What it does |
+| --- | --- |
+| Right stick | turn the camera / look around |
+| Left stick | move Regina (modern movement; tank controls use the game's own) |
+| **Hold** Back / View | open or close the VR menu: stick or d-pad to move, A to choose, B to close |
+| **Hold** left / right stick click | switch camera / recentre the view |
+| **Click both sticks** | bug capture |
+
+A quick press of Back is still the game's Option button.
+
 > [!CAUTION]
 > **The keyboard.** The game's own keys still work. Please do **not** press the number-pad keys or F2, F6 or F12
 > while playing: in this preview they are developer test switches and can turn parts of the VR view off. If you

@@ -18,6 +18,7 @@
 #include "../re/game_image.h"
 
 #include <windows.h>
+#include <xinput.h>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -110,6 +111,7 @@ namespace dcvr
         volatile float g_lookX = 0.0f, g_lookY = 0.0f;  // the other stick (chase camera)
         volatile float g_moveX = 0.0f, g_moveY = 0.0f;  // the movement stick, raw (modern movement)
         volatile uint32_t g_dirBits = 0;                // the movement stick's d-pad bits
+        volatile uint32_t g_padMask = 0;                // step 196: bits kept from the game's own pad read
         volatile bool g_modernPaused = false;           // an aim button is held
         volatile DWORD g_lastMoveTick = 0;              // last movement input (any source)
         volatile DWORD g_skipUntil = 0;                 // video skip: all buttons until then
@@ -264,7 +266,25 @@ namespace dcvr
         {
             LogKeyTable();
             if (g_padThis && !IsKeyboardRead(g_padThis))
+            {
+                // Step 196: the gamepad's own read (GOG's dinput). Back is the mod's (a short press comes back
+                // through the keyboard read), everything while the VR menu has the pad, and the directions
+                // while its left stick drives modern movement.
+                const uint32_t m = g_padMask;
+                if (!m)
+                    return word;
+                word &= ~m;
+                if (out)
+                {
+                    out[0] = (int32_t)word;
+                    if (m & 0xF)
+                    {
+                        out[1] = 0;
+                        out[2] = 0;
+                    }
+                }
                 return word;
+            }
             uint32_t bits = g_bits;
             int32_t ax = g_axisX, ay = g_axisY;
             // Video skip: the video loop reads the pad; which button it wants is not
@@ -433,6 +453,91 @@ namespace dcvr
             (unsigned)kPadRead, c.padLeftTrigger, c.padRightTrigger, c.padLeftGrip, c.padRightGrip, c.padLeftLower,
             c.padRightLower, c.padLeftUpper, c.padRightUpper, c.padLeftStickClick, c.padRightStickClick,
             c.modernMovement ? "modern" : "tank", c.longPressMs);
+    }
+
+    namespace
+    {
+        // Step 196 (user: a normal gamepad could not turn with the right stick or open the VR menu): the first
+        // XInput pad, read here alongside GOG's dinput, which still gives the game its buttons and left stick.
+        struct GamePad
+        {
+            WORD b;
+            float lx, ly, rx, ry;  // -1..1, y up, dead zone taken out
+        };
+        typedef DWORD(WINAPI* XInputGetStateFn)(DWORD, XINPUT_STATE*);
+        XInputGetStateFn g_xget = nullptr;
+        DWORD g_backPulseUntil = 0;
+
+        float PadAxis(SHORT v)
+        {
+            return v < 0 ? v / 32768.0f : v / 32767.0f;
+        }
+
+        void DeadZone(float& x, float& y)
+        {
+            const float dz = 0.24f, m = sqrtf(x * x + y * y);
+            if (m <= dz)
+            {
+                x = y = 0.0f;
+                return;
+            }
+            const float k = (m > 1.0f ? 1.0f : m - dz) / (1.0f - dz) / m;
+            x *= k;
+            y *= k;
+        }
+
+        bool ReadGamePad(GamePad& p)
+        {
+            static bool s_tried = false;
+            static int s_slot = -1;
+            static DWORD s_nextScan = 0;
+            if (!s_tried)
+            {
+                s_tried = true;
+                const char* const kDll[3] = {"xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll"};
+                for (int i = 0; i < 3 && !g_xget; ++i)
+                    if (HMODULE m = LoadLibraryA(kDll[i]))
+                        g_xget = (XInputGetStateFn)GetProcAddress(m, "XInputGetState");
+                if (!g_xget)
+                    Log("controls: no XInput, gamepad extras off");
+            }
+            if (!g_xget)
+                return false;
+            XINPUT_STATE st;
+            if (s_slot >= 0 && g_xget((DWORD)s_slot, &st) != ERROR_SUCCESS)
+            {
+                Log("controls: gamepad %d gone", s_slot);
+                s_slot = -1;
+            }
+            if (s_slot < 0)
+            {
+                // An empty slot is slow to ask: look again every 2 s.
+                const DWORD now = GetTickCount();
+                if ((int)(now - s_nextScan) < 0)
+                    return false;
+                s_nextScan = now + 2000;
+                for (int i = 0; i < 4 && s_slot < 0; ++i)
+                    if (g_xget((DWORD)i, &st) == ERROR_SUCCESS)
+                    {
+                        s_slot = i;
+                        Log("controls: gamepad found (XInput %d): right stick turns, left stick moves (modern movement), "
+                            "hold Back for the VR menu (A choose, B close), hold a stick click for its VR function, "
+                            "both stick clicks = bug capture",
+                            i);
+                    }
+                if (s_slot < 0)
+                    return false;
+            }
+            const XINPUT_GAMEPAD& g = st.Gamepad;
+            p.b = g.wButtons;
+            p.lx = PadAxis(g.sThumbLX);
+            p.ly = PadAxis(g.sThumbLY);
+            p.rx = PadAxis(g.sThumbRX);
+            p.ry = PadAxis(g.sThumbRY);
+            DeadZone(p.lx, p.ly);
+            DeadZone(p.rx, p.ry);
+            return true;
+        }
     }
 
     void VrInputPoll()
@@ -676,6 +781,57 @@ namespace dcvr
             }
         }
         g_loggedControllers = true;
+        // Step 196: the gamepad, where the VR controllers leave a stick idle.
+        GamePad gp = {};
+        const bool pad = c.gamepad && ReadGamePad(gp);
+        uint32_t padMask = 0;
+        bool padMenuToggle = false;
+        if (pad)
+        {
+            if (fabsf(lx) < 0.2f && fabsf(ly) < 0.2f)
+            {
+                lx = gp.rx;
+                ly = gp.ry;
+            }
+            // Modern movement: the left stick as the VR movement stick (the game's own read loses its directions
+            // then, below); tank controls keep the game's own.
+            if (c.modernMovement && (gp.lx != 0.0f || gp.ly != 0.0f) && fabsf(sx) < 0.2f && fabsf(sy) < 0.2f)
+            {
+                sx = gp.lx;
+                sy = gp.ly;
+                padMask |= 0xF;
+            }
+            if (gp.b & XINPUT_GAMEPAD_LEFT_THUMB)
+                clickDown[0] = true;
+            if (gp.b & XINPUT_GAMEPAD_RIGHT_THUMB)
+                clickDown[1] = true;
+            // Back: held = the VR menu; a short press reaches the game on release (its own Option button).
+            static DWORD s_backSince = 0;
+            static bool s_backUsed = false;
+            const DWORD now = GetTickCount();
+            padMask |= PadBit(8);
+            if (gp.b & XINPUT_GAMEPAD_BACK)
+            {
+                if (!s_backSince)
+                {
+                    s_backSince = now;
+                    s_backUsed = false;
+                }
+                else if (!s_backUsed && now - s_backSince >= (DWORD)c.longPressMs)
+                {
+                    s_backUsed = true;
+                    padMenuToggle = true;
+                }
+            }
+            else if (s_backSince)
+            {
+                if (!s_backUsed && !VrMenuOpen())
+                    g_backPulseUntil = now + 150;
+                s_backSince = 0;
+            }
+            if ((int)(g_backPulseUntil - now) > 0)
+                bits |= PadBit(8);
+        }
         // The off hand (role 0) (step 132): its grip aims, held or toggled; in first person (tracked arms)
         // a grip only takes hold at the gun's support spot, and the gun then pivots between both hands.
         // Its trigger is the other trigger (interact) while not aiming. Both grips together are the menu's.
@@ -786,6 +942,11 @@ namespace dcvr
                 g_gripsSince = 0;
                 g_gripsToggled = false;
             }
+            if (padMenuToggle)
+            {
+                VrMenuToggle();
+                Log("controls: gamepad Back held -- VR menu %s", VrMenuOpen() ? "open" : "closed");
+            }
             if (VrMenuOpen())
             {
                 MenuInput mi;
@@ -795,6 +956,19 @@ namespace dcvr
                 mi.upper = upperDown[ph];
                 mi.stickX = lx;
                 mi.stickY = ly;
+                if (pad)
+                {
+                    // Step 196: A chooses, B closes, either stick or the d-pad moves.
+                    mi.lower = mi.lower || (gp.b & XINPUT_GAMEPAD_A) != 0;
+                    mi.upper = mi.upper || (gp.b & XINPUT_GAMEPAD_B) != 0;
+                    if (fabsf(mi.stickX) < 0.2f && fabsf(mi.stickY) < 0.2f)
+                    {
+                        mi.stickX = gp.lx + ((gp.b & XINPUT_GAMEPAD_DPAD_RIGHT) ? 1.0f : 0.0f) -
+                                    ((gp.b & XINPUT_GAMEPAD_DPAD_LEFT) ? 1.0f : 0.0f);
+                        mi.stickY = gp.ly + ((gp.b & XINPUT_GAMEPAD_DPAD_UP) ? 1.0f : 0.0f) -
+                                    ((gp.b & XINPUT_GAMEPAD_DPAD_DOWN) ? 1.0f : 0.0f);
+                    }
+                }
                 VrMenuUpdate(mi);
                 bits = 0;
                 sx = sy = lx = ly = 0.0f;
@@ -807,6 +981,15 @@ namespace dcvr
                 sx = sy = lx = ly = 0.0f;
                 clickDown[0] = clickDown[1] = false;
             }
+            // Step 196: while the VR menu has the pad, and after it closes until every pad button is let go (B
+            // would reach the game as cancel), the game's own pad read gets nothing.
+            static bool s_padHeld = false;
+            if (VrMenuOpen())
+                s_padHeld = true;
+            else if (!pad || !gp.b)
+                s_padHeld = false;
+            if (pad && s_padHeld)
+                padMask = 0xFFFF;
         }
         // Stick clicks: short = game button (left_stick_click / right_stick_click),
         // long = VR function (left: camera mode, right: recentre), both = capture.
@@ -899,6 +1082,7 @@ namespace dcvr
         g_axisX = ax;
         g_axisY = ay;
         g_bits = bits;
+        g_padMask = pad ? padMask : 0;
         g_lookX = lx;
         g_lookY = ly;
     }

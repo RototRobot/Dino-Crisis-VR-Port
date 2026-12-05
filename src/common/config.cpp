@@ -135,6 +135,7 @@ namespace dcvr
         c.vrTextLast = ReadInt(ini, "vr", "text_last", c.vrTextLast);
         c.vrTextDepth = ReadFloat(ini, "vr", "text_depth", c.vrTextDepth);
         c.textBox = ReadInt(ini, "vr", "text_box", c.textBox);
+        c.eyeTangentFix = ReadInt(ini, "vr", "eye_tangent_fix", c.eyeTangentFix);
         c.bodyThread = ReadInt(ini, "vr", "body_thread", c.bodyThread);
         c.textFollow = ReadInt(ini, "vr", "text_follow", c.textFollow);
         c.vrTextFollowDeg = ReadFloat(ini, "vr", "text_follow", c.vrTextFollowDeg);
@@ -170,6 +171,7 @@ namespace dcvr
         c.supportRadius = ReadFloat(ini, "controls", "support_radius", c.supportRadius);
         c.padDeadzone = ReadFloat(ini, "controls", "deadzone", c.padDeadzone);
         c.longPressMs = ReadInt(ini, "controls", "long_press_ms", c.longPressMs);
+        c.gamepad = ReadInt(ini, "controls", "gamepad", c.gamepad);
         c.modernChase = ReadInt(ini, "controls", "modern_movement", c.modernChase);
         c.modernFixed = ReadInt(ini, "controls", "modern_movement_fixed", c.modernFixed);
         c.modernMovement = c.modernFixed;
